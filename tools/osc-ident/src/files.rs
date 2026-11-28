@@ -386,14 +386,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The fields in the table's counts and the angle map: the stops, the
+    /// soft limits, the raw bounds, the angle map's ends.
+    const POSITION_WORDS: [&str; 8] = [
+        "pos_min_phys_counts",
+        "pos_max_phys_counts",
+        "pos_min_soft_counts",
+        "pos_max_soft_counts",
+        "raw_min",
+        "raw_max",
+        "angle_min_cdeg",
+        "angle_max_cdeg",
+    ];
+
     /// The recorded bench run's final inputs bind its final set's thermal
     /// words and its protection words outside the table's counts: as the run gathered them (the version 0
     /// nameplate with the thermal.json beside it, folded into its heat
     /// model), and with the record's profile and policy in their place and
-    /// no thermal.json. The position words are not the run's: its final set
-    /// was built on the table it ran with, pinned at the stops step's seats,
-    /// and the folder's table result is that run re-judged by the ripple
-    /// (`measure/testdata/run/TRIMMED.md`).
+    /// no thermal.json. Its final set is the rules on its final inputs at
+    /// the run's gain, so the position words and the center follow the
+    /// table re-judged by the ripple (`measure/testdata/run/TRIMMED.md`).
     #[test]
     fn the_recorded_runs_final_inputs_bind_its_final_sets_thermal_words() {
         let run = testdata("run/00000000ffffffff76e5bc220ef6abcd/20261127T130203Z");
@@ -417,18 +429,19 @@ mod tests {
                 .expect("json");
         measured["speed_kp_verified"] = run_measured["speed_kp_verified"].clone();
         std::fs::write(dir.join("measured.json"), measured.to_string()).expect("measured");
-        // the run's soft pair is its policy's old share of the stops' span,
-        // centered: the same width as a soft travel
-        let soft = |f: &str| recorded.value(f).and_then(|v| v.as_f64()).expect(f);
-        let width = (soft("pos_max_soft_counts") - soft("pos_min_soft_counts"))
-            / measured["table"]["counts_per_deg"].as_f64().expect("scale");
-        let mut policy: serde_json::Value =
-            serde_json::from_slice(&read(&dir.join("policy.json")).expect("read")).expect("json");
-        policy["soft_travel_deg"] = width.into();
-        std::fs::write(dir.join("policy.json"), policy.to_string()).expect("policy");
         let as_run = set_of(&dir);
         assert_eq!(words(&as_run), words(&recorded));
         assert_eq!(protection(&as_run), protection(&recorded));
+        let position = |s: &SetFile| POSITION_WORDS.map(|f| s.value(f).and_then(|v| v.as_i64()));
+        // the pins at the first contacts moved out to the grid, the rated
+        // 180 deg window clamped to the contacts' 183.01 deg less the hold
+        // margin K at each end
+        assert_eq!(
+            position(&recorded),
+            [96, 3760, 155, 3699, 96, 3760, -9196, 9208].map(Some)
+        );
+        assert_eq!(position(&as_run), position(&recorded));
+        assert_eq!(as_run.center(), recorded.center());
 
         std::fs::remove_file(dir.join("thermal.json")).expect("rm");
         std::fs::copy(testdata("mg90-d/profile.json"), dir.join("nameplate.json"))

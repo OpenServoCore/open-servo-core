@@ -2,8 +2,8 @@
 
 `00000000ffffffff76e5bc220ef6abcd/20261127T130203Z/` is the run folder `sources.json` names, cut from 777 files
 (29.1 MB) to 445 files (4.35 MB on disk, about 2.7 MB as a git pack). Every file kept is a byte copy of the run's
-but the 29 that carried the bench's absolute paths (below). No file was renamed or added inside the run folder; this
-note and `sources.json` sit beside it.
+but the 29 that carried the bench's absolute paths and those gathered or built again (below). No file was renamed
+or added inside the run folder; this note and `sources.json` sit beside it.
 
 ## Rewritten
 
@@ -20,9 +20,10 @@ note and `sources.json` sit beside it.
   the gather's output over `results/` named under `/bench/run`. The results files carry no path and are the run's
   bytes, so the regenerated files equal the rewritten ones byte for byte, but for the two `measured.json` files: a
   later gather gives `drive_polarity` `sd` null and `n` 2, and the table step's `table` `sd` null and `n` 1, which
-  the run's gather did not write. The tune's and the final check's files (`tune/`, `final/measured.json`,
-  `final/set.json`) are the run's, read from its own `measured.json`. No file records either `measured.json`'s
-  sha1. `the_recorded_run_gathers_to_its_own_inputs` gathers them again on every test run.
+  the run's gather did not write. The tune's files (`tune/`, but for try 7's `set.json` and `measured.json`) are
+  the run's, read from its own `measured.json`; the final set is built again (below). No file records either
+  gathered `measured.json`'s sha1. `the_recorded_run_gathers_to_its_own_inputs` gathers them again on every test
+  run.
 - The run's own sha1s of `run.json` and both `measured.json` files are in `sources.json`.
 - **The rated travel.** The run read `measure/testdata/mg90-d/nameplate.json` when that file stated `travel_deg`
   184.33, the travel stop to stop, which the profile no longer carries. `inputs/nameplate.json` and
@@ -36,7 +37,16 @@ note and `sources.json` sit beside it.
   where the run pinned it at the stops step's seats 6 and 3737), and each stop rung's reach as the revision 2 rule
   reads it. The drives, rungs' plans, path and every other key are the run's. `inputs/` and `final/inputs/`
   `measured.json`, `pos_lut.json`, `wide-codes.json` and `cross-checks.json` are gathered again from it. The tune's
-  and the final check's files stay the run's, built on the table it ran with.
+  files stay the run's, built on the table it ran with.
+- **The final set, built again.** The final check's files would stay the run's, but the inputs its set was built
+  from were gathered again, so `final/set.json` and `final/measured.json` are the rules of open-servo-core
+  46b3fa1c over `final/inputs/` at the run's speed gain, `speed_kp_verified` 0.19634977266426493 (try 7, as the run's
+  final check chose it), with none of the check's terms, as the run's final set took none. `tune/tries/07/set.json`
+  and `measured.json`, the files `final/` copies, are the same bytes. The stops, soft limits, center, angle map, raw
+  bounds and scale follow the table pinned at 96 and 3760; the gains in the table's counts move with its scale
+  (19.9519 to 19.9094 counts/deg), the speed loop's words do not. The set's new hash (921d960d) replaces the old
+  (00690f71) in `run.json`'s `final` and in `tune/back-off.json`. `final/results/verify.json` and
+  `final/captures/verify/` are the run's: the servo was checked on the run's set, 00690f71, not on this one.
 
 ## Kept
 

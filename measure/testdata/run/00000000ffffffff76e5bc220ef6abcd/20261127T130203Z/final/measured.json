@@ -45,6 +45,8 @@
   },
   "drive_polarity": {
     "value": true,
+    "sd": null,
+    "n": 2,
     "source": {
       "file": "/bench/run/results/probe.json",
       "key": "drive_polarity.found",
@@ -52,25 +54,42 @@
     }
   },
   "stops": {
-    "raw_min": 6,
-    "raw_max": 3737,
-    "sd": [
-      0.28867513459481287,
-      0.5773502691896258
+    "raw_min": 96,
+    "raw_max": 3760,
+    "contact_counts": [
+      105.05208414572277,
+      3748.6163504932056
+    ],
+    "sd_cycles": [
+      0.05032185775568938,
+      0.03321369561848232
     ],
     "n": 3,
     "source": {
-      "file": "/bench/run/results/stops.json",
-      "key": "stops.low.median_counts up, stops.high.median_counts down: rounded inward; sd over the seats",
-      "sha1": "256c34340630d198cab78c00d2b41f77fdf79c05"
+      "file": "/bench/run/results/table.json",
+      "key": "stops: low.pin_raw, high.pin_raw, each first contact by the ripple moved outward to the grid; contact_counts each contact in the table's counts; sd over each stop's rungs",
+      "sha1": "5af1b8aa2e5385a3f23ace0df382ba63489b52cb"
     }
   },
   "table": {
-    "counts_per_deg": 19.951947770104905,
+    "counts_per_deg": 19.909414241829584,
+    "sd": null,
+    "n": 1,
     "source": {
       "file": "/bench/run/results/table.json",
-      "key": "scale.counts_per_deg (the ripple: the stops' span over the output's degrees between them, the table's cycles from stop to stop x 360 over the nameplate's brushes x rotor_segments x gear_ratio)",
-      "sha1": "d2f2a7e45af51189042809b08d3a530f72592d44"
+      "key": "scale.counts_per_deg (the ripple: the pins' span over the output's degrees between them, the table's cycles from pin to pin x 360 over the nameplate's brushes x rotor_segments x gear_ratio)",
+      "sha1": "5af1b8aa2e5385a3f23ace0df382ba63489b52cb"
+    }
+  },
+  "travel_deg": {
+    "value": 183.0071051860668,
+    "sd": 0.011743669284992958,
+    "n": 3,
+    "unit": "deg",
+    "source": {
+      "file": "/bench/run/results/table.json",
+      "key": "stops.travel_deg (contact to contact by the ripple; sd the stops' sds over their rungs in quadrature)",
+      "sha1": "5af1b8aa2e5385a3f23ace0df382ba63489b52cb"
     }
   },
   "r_ohm": {
@@ -184,6 +203,17 @@
       "file": "/bench/run/results/cruise.json",
       "key": "estimates.friction_viscous_ma_s_per_rad",
       "sha1": "4ce01a3c1bf44b28488c5fa08983d9d661c376f0"
+    }
+  },
+  "pot_step4_counts": {
+    "value": 5.0,
+    "sd": null,
+    "n": 30,
+    "unit": "raw counts",
+    "source": {
+      "file": "/bench/run/results/table.json",
+      "key": "estimates.pot_step4_counts",
+      "sha1": "5af1b8aa2e5385a3f23ace0df382ba63489b52cb"
     }
   },
   "speed_kp_verified": 0.19634977266426493

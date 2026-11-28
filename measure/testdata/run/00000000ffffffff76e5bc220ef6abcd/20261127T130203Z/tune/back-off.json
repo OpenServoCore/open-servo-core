@@ -16,7 +16,7 @@
       "kp": 0.19634977266426493,
       "share_of_start": 0.3276800000000002,
       "v_kp_q88": 50,
-      "set": "00690f71c10b54aef094904b67159fe7a8fc9b6ee5142bcc4e86b0d24c4ac605",
+      "set": "921d960d3e5d1cee532c9edf4630c51903e79b2bc685d0055d0fdec2e27c3eb2",
       "set_file": "tries/07/set.json",
       "after": "the tune's check accepted its try 6",
       "install": "installed",
@@ -39,7 +39,7 @@
     "try": 7,
     "kp": 0.19634977266426493,
     "speed_kp_verified": 0.19634977266426493,
-    "set": "00690f71c10b54aef094904b67159fe7a8fc9b6ee5142bcc4e86b0d24c4ac605"
+    "set": "921d960d3e5d1cee532c9edf4630c51903e79b2bc685d0055d0fdec2e27c3eb2"
   },
   "ended": null
 }
