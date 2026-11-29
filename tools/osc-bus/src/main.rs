@@ -27,7 +27,7 @@ use osc_client::session::LinkInfo;
 use osc_client::{BaudRate, Id, Inst, Opcode, ResultCode};
 use osc_protocol::build;
 use osc_protocol::table::{
-    PROFILE_SPANS_PER_SLOT, profile_slot_addr, profile_span_split, profile_span_word,
+    MODEL_NUMBER, PROFILE_SPANS_PER_SLOT, profile_slot_addr, profile_span_split, profile_span_word,
 };
 use osc_protocol::wire::UID_LEN;
 
@@ -749,7 +749,7 @@ pub(crate) fn select_descriptor<'a, P: osc_client::pipe::Pipe>(
     id: Id,
     reg: &'a descriptor::Registry,
 ) -> Result<&'a descriptor::Descriptor> {
-    let b = c.read(id, 0, 4)?;
+    let b = c.read(id, MODEL_NUMBER, 4)?;
     if b.len() < 4 {
         bail!("identity read returned {} B, expected 4", b.len());
     }

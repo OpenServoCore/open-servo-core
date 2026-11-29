@@ -1,5 +1,5 @@
 //! Descriptor-driven typed register access: the operator names
-//! `goal_position` instead of `0x0184`. Types, selection and the value codec
+//! `goal_position` instead of its address. Types, selection and the value codec
 //! live in `osc_client::descriptor`; this layer supplies the JSON (built-ins
 //! compiled in, operator overrides from the config dir) and the string
 //! formatting. Operators drop model-matching JSON in their config dir to
