@@ -437,7 +437,7 @@ impl OscClient {
         let c = tel_chunks(&chunks)
             .filter(|c| c.valid())
             .ok_or_else(|| JsError::new("telBurst: the chunks make no row"))?;
-        let first = d.field("chunk0_addr")?;
+        let first = d.field("tel_chunk0_addr")?;
         let count_f = d.field("tel_count")?;
         let span = c.to_le_bytes().len() as u16;
         if count_f.addr != first.addr + span {

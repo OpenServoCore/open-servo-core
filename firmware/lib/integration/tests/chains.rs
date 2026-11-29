@@ -235,8 +235,8 @@ fn gread_profile_uniform_chains_gathered_replies(baud_idx: u8) {
         sim.servo_table_mut(i, |t| {
             t.config.common.model_number = *m;
             t.config.common.firmware_version = 0x50 + i as u16;
-            t.profile.slots.words[0] = span_word(MODEL_NUMBER, 2);
-            t.profile.slots.words[1] = span_word(FIRMWARE_VERSION, 1);
+            t.profile.slots.profile_words[0] = span_word(MODEL_NUMBER, 2);
+            t.profile.slots.profile_words[1] = span_word(FIRMWARE_VERSION, 1);
         });
     }
 
@@ -271,12 +271,12 @@ fn gread_profile_per_target_selects_distinct_slots(baud_idx: u8) {
     }
     sim.servo_table_mut(0, |t| {
         t.config.common.model_number = 0x1122;
-        t.profile.slots.words[0] = span_word(MODEL_NUMBER, 2);
+        t.profile.slots.profile_words[0] = span_word(MODEL_NUMBER, 2);
     });
     sim.servo_table_mut(1, |t| {
         t.config.common.firmware_version = 0x77;
         // Servo 2 answers from slot 3 -- per-target slot selection.
-        t.profile.slots.words[3 * 8] = span_word(FIRMWARE_VERSION, 1);
+        t.profile.slots.profile_words[3 * 8] = span_word(FIRMWARE_VERSION, 1);
     });
 
     // [id, slot]x (sec 5.2).

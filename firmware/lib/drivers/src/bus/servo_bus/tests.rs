@@ -1412,7 +1412,7 @@ use osc_protocol::crc::osc_crc;
 use osc_protocol::wire::STREAM_FLAG_LAST;
 use osc_servo_core::ControlTableCell;
 use osc_servo_core::TelStream as _;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::tick::POS;
 use osc_servo_core::tel::{Chunk, Chunks};
 
@@ -1574,7 +1574,7 @@ fn tel_lane_passes_at_the_ack_release() {
     let mut session = Session::new();
     let mut d = session.dispatcher(shared);
 
-    let a = CHUNK0_ADDR.to_le_bytes();
+    let a = TEL_CHUNK0_ADDR.to_le_bytes();
     let mut p = std::vec![a[0], a[1]];
     p.extend(arm_bytes(POS_ROW, 20));
     let arm = instruction(ID, Opcode::Write, 0, &p);
@@ -1622,7 +1622,7 @@ fn tel_count_reads_zero_after_last() {
         &h,
         &mut d,
         0,
-        CHUNK0_ADDR,
+        TEL_CHUNK0_ADDR,
         &arm_bytes(POS_ROW, 32),
         100,
         1000,
@@ -1686,7 +1686,7 @@ fn tel_arm_with_no_ack_lends_at_the_arm() {
         &h,
         &mut d,
         Inst::FLAG_NOREPLY,
-        CHUNK0_ADDR,
+        TEL_CHUNK0_ADDR,
         &arm_bytes(POS_ROW, 5),
         100,
         20_000,
@@ -1709,7 +1709,7 @@ fn tel_count_reads_zero_after_a_dropped_lend() {
     let mut session = Session::new();
     let mut d = session.dispatcher(shared);
 
-    let a = CHUNK0_ADDR.to_le_bytes();
+    let a = TEL_CHUNK0_ADDR.to_le_bytes();
     let mut p = std::vec![a[0], a[1]];
     p.extend(arm_bytes(POS_ROW, 20));
     let arm = instruction(ID, Opcode::Write, 0, &p);
@@ -1743,7 +1743,7 @@ fn tel_count_reads_zero_after_an_arm_below_three_megabaud() {
         &h,
         &mut d,
         0,
-        CHUNK0_ADDR,
+        TEL_CHUNK0_ADDR,
         &arm_bytes(POS_ROW, 32),
         100,
         1000,
@@ -1770,7 +1770,7 @@ fn tel_count_reads_zero_after_an_arm_that_is_no_row() {
         &h,
         &mut d,
         0,
-        CHUNK0_ADDR,
+        TEL_CHUNK0_ADDR,
         &arm_bytes(wide, 32),
         100,
         1000,
@@ -1784,7 +1784,7 @@ fn tel_count_reads_zero_after_an_arm_that_is_no_row() {
         &h,
         &mut d,
         0,
-        CHUNK0_ADDR,
+        TEL_CHUNK0_ADDR,
         &arm_bytes(POS_ROW, 0),
         at,
         40_000,
@@ -1821,7 +1821,7 @@ fn tel_count_reads_zero_after_an_arm_with_an_odd_chunk() {
         &h,
         &mut d,
         0,
-        CHUNK0_ADDR,
+        TEL_CHUNK0_ADDR,
         &arm_bytes(odd, 32),
         100,
         1000,
@@ -1842,7 +1842,7 @@ fn tel_count_arms_up_to_the_field_max() {
     let mut d = session.dispatcher(shared);
 
     let arm = arm_bytes(POS_ROW, u16::MAX);
-    write_at(&mut bus, &h, &mut d, 0, CHUNK0_ADDR, &arm, 100, 1000);
+    write_at(&mut bus, &h, &mut d, 0, TEL_CHUNK0_ADDR, &arm, 100, 1000);
     assert_eq!(last_reply(&h.wire).1.result(), Some(ResultCode::Ok));
     assert!(lane.active());
     assert_eq!(tel_count(shared), u16::MAX);

@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn bytes_round_trips() {
         let d = builtin();
-        let f = field(&d, "words").unwrap(); // 64 B
+        let f = field(&d, "profile_words").unwrap(); // 64 B
         let hexstr = "aa bb ".to_string() + &"00 ".repeat(62);
         let bytes = encode(f, &hexstr).unwrap();
         assert_eq!(bytes.len(), 64);

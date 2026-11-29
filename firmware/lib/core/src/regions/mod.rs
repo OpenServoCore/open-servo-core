@@ -115,7 +115,7 @@ impl ControlTableCell {
             cfg.limits.stall_time_ticks = config::DEFAULT_STALL_TIME_TICKS;
             cfg.limits.yield_current_counts = p.yield_current_counts;
             cfg.limits.stall_release_counts = p.stall_release_counts;
-            cfg.limits.stall_tau_trip_counts = config::STALL_TAU_TRIP_OFF;
+            cfg.limits.collision_trip_counts = config::STALL_TAU_TRIP_OFF;
             cfg.limits.oc_trip_counts = p.oc_trip_counts;
             cfg.limits.oc_trip_ticks = p.oc_trip_ticks;
             cfg.limits.thermal_tau_s = p.thermal_tau_s;
@@ -363,35 +363,35 @@ mod tests {
 
         // The burst page is a byte blob, not a scalar: a host reads it as
         // 120 LE u16 codes, and no field rule may be inferred from it.
-        let samples = by("samples");
+        let samples = by("burst_samples");
         assert_eq!(samples.addr, super::BURST_BASE_ADDR + 2);
         assert_eq!(samples.kind, FieldKind::Bytes);
         assert_eq!(samples.width, 2 * super::burst::PAGE_SAMPLES as u16);
         assert!(!samples.writable);
         for name in [
-            "page_echo",
-            "state",
-            "samples_len",
-            "step_index",
-            "restore_dir",
-            "chans_echo",
-            "frame_len",
+            "burst_page_echo",
+            "burst_state",
+            "burst_samples_len",
+            "burst_step_index",
+            "burst_restore_dir",
+            "burst_chans_echo",
+            "burst_frame_len",
         ] {
             assert!(!by(name).writable, "{name} must stay RO");
         }
 
         // The arm surface is the writable half of the pair.
-        let duty = by("duty_q15");
+        let duty = by("burst_duty_q15");
         assert!(duty.writable);
         assert_eq!(duty.kind, FieldKind::Int);
         // Register-RHS abs bound (duty_max_q15): no scalar bounds export.
         assert_eq!((duty.min, duty.max), (None, None));
-        assert!(by("arm").writable);
-        assert!(by("page").writable);
+        assert!(by("burst_arm").writable);
+        assert!(by("burst_page").writable);
 
         // The extras mask: a scalar with an immediate ceiling, so the bound
         // exports and a host can read it off the descriptor.
-        let chans = by("chans");
+        let chans = by("burst_chans");
         assert!(chans.writable);
         assert_eq!(chans.kind, FieldKind::UInt);
         assert_eq!(chans.width, 1);
@@ -411,7 +411,7 @@ mod tests {
             gear, kinematics, motor, motor_ext, pot, pwm, sense, sense_ext, thermal,
         };
         assert_eq!(motor::R_Q12, super::CALIB_BASE_ADDR);
-        assert_eq!(motor::KE_VPC_Q, 0x08A);
+        assert_eq!(motor::KE_VPC_Q412, 0x08A);
         assert_eq!(motor::R_BRUSH_Q12, 0x08C);
         assert_eq!(motor::BRUSH_CPS, 0x08E);
         assert_eq!(motor::G_WINDOW_Q016, 0x090);
@@ -539,10 +539,10 @@ mod tests {
     #[test]
     fn control_burst_stays_behind_the_reserved_system_bytes() {
         use super::control::addr::burst;
-        assert_eq!(burst::DUTY_Q15, 0x196);
-        assert_eq!(burst::ARM, 0x198);
-        assert_eq!(burst::PAGE, 0x199);
-        assert_eq!(burst::CHANS, 0x19A);
+        assert_eq!(burst::BURST_DUTY_Q15, 0x196);
+        assert_eq!(burst::BURST_ARM, 0x198);
+        assert_eq!(burst::BURST_PAGE, 0x199);
+        assert_eq!(burst::BURST_CHANS, 0x19A);
     }
 
     /// The position table window appends after the burst block: page, command
@@ -583,10 +583,10 @@ mod tests {
         assert_eq!(pos_lut::POS_LUT_STATE, 0x1DE);
         assert_eq!(
             [
-                tel::CHUNK0_ADDR,
-                tel::CHUNK0_LEN,
-                tel::CHUNK1_ADDR,
-                tel::CHUNK1_LEN,
+                tel::TEL_CHUNK0_ADDR,
+                tel::TEL_CHUNK0_LEN,
+                tel::TEL_CHUNK1_ADDR,
+                tel::TEL_CHUNK1_LEN,
                 tel::TEL_COUNT
             ],
             [0x1E2, 0x1E4, 0x1E6, 0x1E8, 0x1EA]
@@ -599,23 +599,26 @@ mod tests {
         let by = |n: &str| f.iter().find(|d| d.name == n).unwrap();
         assert!(f.iter().all(|d| d.addr != 0x1E0 && d.name != "ident_agg"));
         for name in [
-            "chunk0_addr",
-            "chunk0_len",
-            "chunk1_addr",
-            "chunk1_len",
+            "tel_chunk0_addr",
+            "tel_chunk0_len",
+            "tel_chunk1_addr",
+            "tel_chunk1_len",
             "tel_count",
-            "inject_accel_q88",
-            "inject_half_periods",
+            "bench_inject_accel_q88",
+            "bench_inject_half_periods",
         ] {
             assert!(by(name).writable, "{name}");
         }
         assert_eq!(
-            [inject::INJECT_ACCEL_Q88, inject::INJECT_HALF_PERIODS],
+            [
+                inject::BENCH_INJECT_ACCEL_Q88,
+                inject::BENCH_INJECT_HALF_PERIODS
+            ],
             [0x1EC, 0x1EE]
         );
         assert!(
             f.iter()
-                .all(|d| d.addr <= inject::INJECT_HALF_PERIODS || d.addr >= 0x200)
+                .all(|d| d.addr <= inject::BENCH_INJECT_HALF_PERIODS || d.addr >= 0x200)
         );
     }
 
@@ -669,7 +672,7 @@ mod tests {
         assert_eq!(health::STACK_FREE_MIN, 0x3CA);
         assert_eq!(limits_ext::WINDOW_V_FLOOR_Q15, 0x3CC);
         assert_eq!([therm::T_NTC_CC, therm::THERM_FLAGS], [0x3D0, 0x3D2]);
-        assert_eq!(inject::OMEGA_REF_CPS, 0x3D4);
+        assert_eq!(inject::BENCH_OMEGA_REF_Q16, 0x3D4);
         assert_eq!(
             core::mem::size_of::<super::TelemetryRegs>(),
             super::TELEMETRY_REGION_SIZE as usize
@@ -689,7 +692,7 @@ mod tests {
             "stack_free_min",
             "pos",
             "tick_flags",
-            "omega_ref_cps",
+            "bench_omega_ref_q16",
         ] {
             assert!(!by(name).writable, "{name} must stay RO");
         }
@@ -700,11 +703,11 @@ mod tests {
     fn burst_region_is_one_read_wide() {
         use super::burst::{self, addr::window};
         assert_eq!(super::BURST_BASE_ADDR, 0x2C0);
-        assert_eq!(window::PAGE_ECHO, super::BURST_BASE_ADDR);
-        assert_eq!(window::SAMPLES_LEN, 0x3B2);
-        assert_eq!(window::RESTORE_DIR, 0x3BB);
-        assert_eq!(window::CHANS_ECHO, 0x3BC);
-        assert_eq!(window::FRAME_LEN, 0x3BD);
+        assert_eq!(window::BURST_PAGE_ECHO, super::BURST_BASE_ADDR);
+        assert_eq!(window::BURST_SAMPLES_LEN, 0x3B2);
+        assert_eq!(window::BURST_RESTORE_DIR, 0x3BB);
+        assert_eq!(window::BURST_CHANS_ECHO, 0x3BC);
+        assert_eq!(window::BURST_FRAME_LEN, 0x3BD);
         assert_eq!(burst::BURST_LEN, burst::PAGES * burst::PAGE_SAMPLES);
     }
 

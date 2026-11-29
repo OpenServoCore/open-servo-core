@@ -25,7 +25,7 @@ use osc_servo_core::kernel::phases::loops::faults::{BIT_CONFIG, CODE_CONFIG, COD
 use osc_servo_core::kernel::{DECIM_MED, phase as kernel_phase};
 use osc_servo_core::persist::Slot;
 use osc_servo_core::pos_lut::cmd;
-use osc_servo_core::regions::calib::addr::motor::{KE_VPC_Q, R_Q12, RECIP_KE_Q};
+use osc_servo_core::regions::calib::addr::motor::{KE_VPC_Q412, R_Q12, RECIP_KE_Q610};
 use osc_servo_core::regions::calib::addr::pot::{RAW_MAX, RAW_MIN};
 use osc_servo_core::regions::config::addr::limits::CURRENT_LIMIT_COUNTS;
 use osc_servo_core::regions::config::addr::loop_position::SPEED_CEILING_CPS;
@@ -69,8 +69,8 @@ fn boot_on(store: &RamStore, defaults: impl FnOnce(&mut ControlTable)) -> Shared
     let sh = Shared::new();
     seed(&sh);
     sh.table.with_mut(|t| {
-        t.calib.motor.recip_ke_q = 0;
-        t.calib.motor.ke_vpc_q = 0;
+        t.calib.motor.recip_ke_q610 = 0;
+        t.calib.motor.ke_vpc_q412 = 0;
         defaults(t);
     });
     store.boot_load(&sh);
@@ -209,7 +209,7 @@ fn no_boot_state_drives_closed_loop_with_zero_recip_ke() {
                     let store = RamStore::leak();
                     let sh = Shared::new();
                     seed(&sh);
-                    set(&sh, |t| t.calib.motor.recip_ke_q = 0);
+                    set(&sh, |t| t.calib.motor.recip_ke_q610 = 0);
                     store.save_table(&sh);
                     store
                 } else {
@@ -308,8 +308,8 @@ fn an_older_layout_image_boots_on_defaults_like_a_blank_one() {
     assert_eq!(fault(&sh), (0, CODE_NONE));
     set(&sh, |t| t.control.lifecycle.torque_enable = false);
     commit(&sh, |t| {
-        t.calib.motor.recip_ke_q = 3700;
-        t.calib.motor.ke_vpc_q = 1150;
+        t.calib.motor.recip_ke_q610 = 3700;
+        t.calib.motor.ke_vpc_q412 = 1150;
     });
     rig.run(&sh, 20);
     enable(&sh, Mode::Position);
@@ -359,12 +359,12 @@ fn the_refused_modes_read_before_any_enable() {
     rig.run(&sh, DECIM_MED as u32);
     assert_eq!(refused(&sh), KE_UNSET, "limits written, Ke still 0");
     commit(&sh, |t| {
-        t.calib.motor.recip_ke_q = 3700;
-        t.calib.motor.ke_vpc_q = 1150;
+        t.calib.motor.recip_ke_q610 = 3700;
+        t.calib.motor.ke_vpc_q412 = 1150;
     });
     rig.run(&sh, DECIM_MED as u32);
     assert_eq!(refused(&sh), 0, "a usable set");
-    commit(&sh, |t| t.calib.motor.ke_vpc_q = 0);
+    commit(&sh, |t| t.calib.motor.ke_vpc_q412 = 0);
     rig.run(&sh, DECIM_MED as u32);
     assert_eq!(refused(&sh), KE_UNSET, "a zero Ke written back");
     assert_eq!(
@@ -378,7 +378,7 @@ fn the_refused_modes_read_before_any_enable() {
     let store = RamStore::leak();
     let saved = Shared::new();
     seed(&saved);
-    set(&saved, |t| t.calib.motor.recip_ke_q = 0);
+    set(&saved, |t| t.calib.motor.recip_ke_q610 = 0);
     store.save_table(&saved);
     let sh = boot(store);
     let mut rig = Rig::new();
@@ -450,17 +450,17 @@ fn rig_limits() -> (u16, u16) {
 /// drives, and no tick drives on a zero Ke. Pinned for a write at each
 /// phase of the medium period.
 #[rstest]
-#[case(Mode::Velocity, RECIP_KE_Q)]
-#[case(Mode::Velocity, KE_VPC_Q)]
-#[case(Mode::Position, RECIP_KE_Q)]
-#[case(Mode::Position, KE_VPC_Q)]
+#[case(Mode::Velocity, RECIP_KE_Q610)]
+#[case(Mode::Velocity, KE_VPC_Q412)]
+#[case(Mode::Position, RECIP_KE_Q610)]
+#[case(Mode::Position, KE_VPC_Q412)]
 #[test_log::test]
 fn live_zero_ke_write_stops_a_running_closed_loop(#[case] mode: Mode, #[case] reg: u16) {
     stops_at_the_next_control(mode, |t| {
-        if reg == RECIP_KE_Q {
-            t.calib.motor.recip_ke_q = 0;
+        if reg == RECIP_KE_Q610 {
+            t.calib.motor.recip_ke_q610 = 0;
         } else {
-            t.calib.motor.ke_vpc_q = 0;
+            t.calib.motor.ke_vpc_q412 = 0;
         }
     });
 }
@@ -668,8 +668,8 @@ fn read_byte(sim: &mut Sim, addr: u16) -> u8 {
 }
 
 fn write_ke(sim: &mut Sim) {
-    write_ok(sim, RECIP_KE_Q, &3700u16.to_le_bytes());
-    write_ok(sim, KE_VPC_Q, &1150u16.to_le_bytes());
+    write_ok(sim, RECIP_KE_Q610, &3700u16.to_le_bytes());
+    write_ok(sim, KE_VPC_Q412, &1150u16.to_le_bytes());
 }
 
 fn unsaved(sim: &mut Sim) -> bool {
@@ -894,7 +894,7 @@ fn only_the_validator_refuses_closed_loop_whatever_the_store_held() {
 
     for (case, store) in cases {
         let sh = boot(store);
-        let ke_loaded = sh.table.with(|t| t.calib.motor.recip_ke_q != 0);
+        let ke_loaded = sh.table.with(|t| t.calib.motor.recip_ke_q610 != 0);
         if !ke_loaded {
             let mut rig = Rig::new();
             rig.run(&sh, 200);
@@ -903,8 +903,8 @@ fn only_the_validator_refuses_closed_loop_whatever_the_store_held() {
             assert_eq!(fault(&sh), (BIT_CONFIG, CODE_CONFIG), "{case}: Ke unset");
             set(&sh, |t| t.control.lifecycle.torque_enable = false);
             set(&sh, |t| {
-                t.calib.motor.recip_ke_q = 3700;
-                t.calib.motor.ke_vpc_q = 1150;
+                t.calib.motor.recip_ke_q610 = 3700;
+                t.calib.motor.ke_vpc_q412 = 1150;
             });
         }
         let mut rig = Rig::new();

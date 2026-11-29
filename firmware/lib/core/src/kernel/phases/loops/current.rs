@@ -26,11 +26,11 @@ const AW_LIM_VC: i32 = 8192;
 /// decoupling reference the kernel picks per mode - the trajectory's
 /// omega_star in Velocity/Position, zero otherwise - never a velocity
 /// estimate: the back-EMF estimate is the loop's own output read back, the
-/// pot observer rails at rest. `ke_vpc_q` is `CalibMotor.ke_vpc_q`, vcounts
-/// per c/s (NOT `recip_ke_q`, which points the other way).
-pub fn u_ff_vc(omega_ff_q16: i32, ke_vpc_q: u16) -> i32 {
+/// pot observer rails at rest. `ke_vpc_q412` is `CalibMotor.ke_vpc_q412`, vcounts
+/// per c/s (NOT `recip_ke_q610`, which points the other way).
+pub fn u_ff_vc(omega_ff_q16: i32, ke_vpc_q412: u16) -> i32 {
     // csQ16 * Q4.12 >> 28 -> vcounts; i64 product <= 2^31 * 2^16 = 2^47
-    q_mul(omega_ff_q16, ke_vpc_q as i32, 28)
+    q_mul(omega_ff_q16, ke_vpc_q412 as i32, 28)
 }
 
 /// The voltage clamp `duty_max * vbus` and the integrator bound it sets,

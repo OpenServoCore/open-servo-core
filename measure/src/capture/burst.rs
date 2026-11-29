@@ -9,7 +9,7 @@
 //! keeps every second conversion.
 //!
 //! The servo copies a page into the readback window from its main loop
-//! with `page_echo` as the guard (0xFF while copying, the page after a
+//! with `burst_page_echo` as the guard (0xFF while copying, the page after a
 //! fence), so a reply whose echo is not the page asked for is a plain
 //! retry. The burst window is ADC time the scan does not run, so the rail,
 //! the current zero and the terminal bias come from reads taken just
@@ -54,17 +54,17 @@ pub const LIMIT_PERMIT_LIVE: u8 = 1 << 3;
 pub mod readback {
     use crate::capture::rows::{Reg, reg};
 
-    pub const PAGE_ECHO: Reg = reg("page_echo");
-    pub const STATE: Reg = reg("state");
-    pub const SAMPLES: Reg = reg("samples");
-    pub const SAMPLES_LEN: Reg = reg("samples_len");
-    pub const STEP_INDEX: Reg = reg("step_index");
-    pub const START_CNT: Reg = reg("start_cnt");
-    pub const PWM_ARR: Reg = reg("pwm_arr");
-    pub const START_DIR: Reg = reg("start_dir");
-    pub const RESTORE_DIR: Reg = reg("restore_dir");
-    pub const CHANS_ECHO: Reg = reg("chans_echo");
-    pub const FRAME_LEN: Reg = reg("frame_len");
+    pub const PAGE_ECHO: Reg = reg("burst_page_echo");
+    pub const STATE: Reg = reg("burst_state");
+    pub const SAMPLES: Reg = reg("burst_samples");
+    pub const SAMPLES_LEN: Reg = reg("burst_samples_len");
+    pub const STEP_INDEX: Reg = reg("burst_step_index");
+    pub const START_CNT: Reg = reg("burst_start_cnt");
+    pub const PWM_ARR: Reg = reg("burst_pwm_period_ticks");
+    pub const START_DIR: Reg = reg("burst_start_dir");
+    pub const RESTORE_DIR: Reg = reg("burst_restore_dir");
+    pub const CHANS_ECHO: Reg = reg("burst_chans_echo");
+    pub const FRAME_LEN: Reg = reg("burst_frame_len");
 }
 
 use readback as reg;
@@ -248,7 +248,10 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Error::Page { page, tries } => write!(f, "page {page} never echoed in {tries} tries"),
             Error::Short { got, want } => write!(f, "burst read returned {got} B, need {want}"),
             Error::Len { got } => {
-                write!(f, "servo published samples_len {got}, expected {SAMPLES}")
+                write!(
+                    f,
+                    "servo published burst_samples_len {got}, expected {SAMPLES}"
+                )
             }
             Error::Chans { want, got } => write!(f, "armed chans {want}, servo echoed {got}"),
             Error::FrameLen { chans, got } => write!(
@@ -268,7 +271,7 @@ fn u16_at(raw: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([raw[at], raw[at + 1]])
 }
 
-/// The header of one readback reply. Only `page_echo` and `state` mean
+/// The header of one readback reply. Only `burst_page_echo` and `burst_state` mean
 /// anything before the capture is done.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -491,10 +494,10 @@ pub async fn shunt<P: Pipe>(
     let a = |n: &str| field(d, n).map(|f| f.addr).map_err(Error::Io);
     let addrs = [
         a("tel_count")?,
-        a("duty_q15")?,
-        a("chans")?,
-        a("arm")?,
-        a("page")?,
+        a("burst_duty_q15")?,
+        a("burst_chans")?,
+        a("burst_arm")?,
+        a("burst_page")?,
     ];
     capture(&mut Wire { c, id, addrs }, duty_q15, chans, pre, cfg).await
 }

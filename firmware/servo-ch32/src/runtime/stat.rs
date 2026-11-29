@@ -2,7 +2,7 @@
 //! own passive lamp on the `DATA` line, so STAT shows state, never traffic.
 //! In precedence order:
 //!
-//! - lit while a host flash runs (`stat_flash_ticks`, the bench clapper),
+//! - lit while a host flash runs (`bench_lamp_ticks`, the bench clapper),
 //! - lit for the lamp test at boot,
 //! - solid while a fault is latched (`fault_code` nonzero until the
 //!   torque ack clears it),
@@ -20,7 +20,7 @@ use osc_servo_drivers::traits::Monotonic as _;
 use crate::providers::monotonic::Monotonic;
 
 const LAMP_TEST_TICKS: u32 = 150_000 * Monotonic::TICKS_PER_US;
-/// Main-loop clock ticks per control tick, the unit of `stat_flash_ticks`.
+/// Main-loop clock ticks per control tick, the unit of `bench_lamp_ticks`.
 const CONTROL_TICK: u32 = Monotonic::TICKS_PER_US * (1_000_000 / TICK_HZ);
 const SETUP_BLINK: Pattern = Pattern::Blink {
     period_us: 1_000_000,
@@ -59,7 +59,7 @@ impl LampTest {
     }
 }
 
-/// A host-requested flash (`stat_flash_ticks`), timed off the main loop's
+/// A host-requested flash (`bench_lamp_ticks`), timed off the main loop's
 /// clock like the lamp test. A request while one runs restarts it.
 #[derive(Default)]
 pub struct Flash {

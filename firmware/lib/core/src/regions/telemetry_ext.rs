@@ -65,14 +65,14 @@ pub struct TelemetryTherm {
 }
 
 /// The velocity loop's reference as its VELOCITY phase reads it, raw csQ16
-/// as `omega_hat_cps`, published at PUBLISH beside the estimates by an
+/// as `omega_hat_q16`, published at PUBLISH beside the estimates by an
 /// image built with `loop-margin`; 0 on the production and experiment
 /// images.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct TelemetryInject {
     #[ct_field(access = ro)]
-    pub omega_ref_cps: i32,
+    pub bench_omega_ref_q16: i32,
 }
 
 #[repr(C)]

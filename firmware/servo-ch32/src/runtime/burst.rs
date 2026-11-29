@@ -1,7 +1,7 @@
 //! High-rate shunt capture. The normal scan samples the shunt once per PWM
 //! period, which is ~6 points across a 150 us electrical time constant; a
 //! burst suspends the scan and free-runs the converter at one conversion per
-//! 1.083 us over a frame of the shunt plus the extras `chans` selects
+//! 1.083 us over a frame of the shunt plus the extras `burst_chans` selects
 //! (`chans::INTERLEAVE` gives each extra a shunt slot of its own), steps the
 //! bridge halfway through, and freezes `BURST_LEN` codes for paged readback
 //! (`regions::burst`). Continuous scan mode repeats the frame with no gap and
@@ -138,7 +138,7 @@ fn dir_now() -> u8 {
 fn publish_state(p: *mut ControlTable, s: u8) {
     STATE.store(s, Ordering::Relaxed);
     // SAFETY: BURST is RO to the host, so this context is its sole writer.
-    unsafe { (&raw mut (*p).burst.window.state).write_volatile(s) };
+    unsafe { (&raw mut (*p).burst.window.burst_state).write_volatile(s) };
 }
 
 /// At least the spacing has passed between the arm at `armed_at` and `now`,
@@ -150,14 +150,14 @@ fn spaced(now: u32, armed_at: u32) -> bool {
 
 /// Tail of the kernel tick: runs the arm/settle/release half of the handshake.
 /// The capture half runs on the DMA events, in [`on_dma_event`]. The idle
-/// tick reads only the state and the `arm` byte.
+/// tick reads only the state and the `burst_arm` byte.
 #[inline(always)]
 pub fn poll_arm(shared: &Shared) {
     let p = shared.table.region_ptr();
     let s = STATE.load(Ordering::Relaxed);
     // SAFETY: transport-owned (bus-level) field, read raw-volatile without
     // forming `&T` -- the kernel's own contract for CONTROL/CONFIG reads.
-    let arm = unsafe { (&raw const (*p).control.burst.arm).read_volatile() };
+    let arm = unsafe { (&raw const (*p).control.burst.burst_arm).read_volatile() };
     if s == state::IDLE && arm != 1 {
         return;
     }
@@ -218,14 +218,14 @@ fn handshake(p: *mut ControlTable, s: u8, arm: u8) {
             // ticking under it and a host can re-arm at will: the arm is what
             // bounds the rotor impulse (volts) and its rate (spacing), and a
             // seated burst takes the stall permit's grant, not its request.
-            let volts = (req.duty_q15.unsigned_abs() as u32 * vbus as u32) >> 15;
+            let volts = (req.burst_duty_q15.unsigned_abs() as u32 * vbus as u32) >> 15;
             let armable = life.torque_enable
                 && life.mode == Mode::OpenLoop
                 // nonzero only while a TEL burst is armed or streams: the
                 // bus zeroes it when the arm ends
                 && tel_count == 0
                 && faults == 0
-                && req.chans & !chans::ALL == 0
+                && req.burst_chans & !chans::ALL == 0
                 && spaced(now, f.armed_at)
                 && volts <= f.v_max_counts as u32
                 && (limit_flags & flag::PERMIT != 0 || (pos > lo && pos < hi));
@@ -236,9 +236,9 @@ fn handshake(p: *mut ControlTable, s: u8, arm: u8) {
             // The field rule already caps |duty_q15| at duty_max_q15; clamping
             // again costs one tick and cannot be skipped by a stale rule.
             let max = loop_cur.duty_max_q15.min(i16::MAX as u16) as i32;
-            let duty = (req.duty_q15 as i32).max(-max).min(max) as i16;
+            let duty = (req.burst_duty_q15 as i32).max(-max).min(max) as i16;
             f.duty_q15 = if lim_cfg.drive_polarity { duty } else { -duty };
-            f.chans = req.chans;
+            f.chans = req.burst_chans;
             f.settle = BURST_SETTLE_TICKS;
             f.armed_at = now;
             publish_state(p, state::ARMED);
@@ -284,7 +284,7 @@ pub fn on_dma_event(shared: &Shared) {
 /// costs nothing: the tap is shut and both triggers parked in the first
 /// write, so no TRGO starts anything after it, and no injected conversion
 /// resets a frame slot mid-capture and slips the sample grid once a period.
-/// That is also why `start_cnt` / `start_dir` record the phase of the
+/// That is also why `burst_start_cnt` / `burst_start_dir` record the phase of the
 /// launch write itself rather than the phase of the tick that led to it.
 fn launch(p: *mut ControlTable) {
     let f = fsm();
@@ -325,17 +325,17 @@ fn launch(p: *mut ControlTable) {
     // SAFETY: BURST is RO to the host, so this context is its sole writer.
     unsafe {
         let w = &raw mut (*p).burst.window;
-        (&raw mut (*w).start_cnt).write_volatile(cnt);
-        (&raw mut (*w).start_dir).write_volatile(dir);
-        (&raw mut (*w).pwm_arr).write_volatile(timer::period());
-        (&raw mut (*w).samples_len).write_volatile(BURST_LEN as u16);
-        (&raw mut (*w).step_index).write_volatile(0);
-        (&raw mut (*w).restore_dir).write_volatile(dir::DOWN);
-        (&raw mut (*w).chans_echo).write_volatile(f.chans);
-        (&raw mut (*w).frame_len).write_volatile(len);
+        (&raw mut (*w).burst_start_cnt).write_volatile(cnt);
+        (&raw mut (*w).burst_start_dir).write_volatile(dir);
+        (&raw mut (*w).burst_pwm_period_ticks).write_volatile(timer::period());
+        (&raw mut (*w).burst_samples_len).write_volatile(BURST_LEN as u16);
+        (&raw mut (*w).burst_step_index).write_volatile(0);
+        (&raw mut (*w).burst_restore_dir).write_volatile(dir::DOWN);
+        (&raw mut (*w).burst_chans_echo).write_volatile(f.chans);
+        (&raw mut (*w).burst_frame_len).write_volatile(len);
         // No page of this capture is published yet; a host reading before its
         // first page write must not be handed the previous capture's page.
-        (&raw mut (*w).page_echo).write_volatile(PAGE_MID_COPY);
+        (&raw mut (*w).burst_page_echo).write_volatile(PAGE_MID_COPY);
     }
     publish_state(p, state::CAPTURING);
 }
@@ -355,7 +355,7 @@ fn step(p: *mut ControlTable) {
     // Measured, not assumed: the ISR entry latency lands in the index.
     let at = BURST_LEN as u16 - dma::remaining(CH);
     // SAFETY: BURST is RO to the host, so this context is its sole writer.
-    unsafe { (&raw mut (*p).burst.window.step_index).write_volatile(at) };
+    unsafe { (&raw mut (*p).burst.window.burst_step_index).write_volatile(at) };
 }
 
 /// Put the scan back, unconditionally.
@@ -401,35 +401,35 @@ fn restore() {
 }
 
 /// Main-loop page copy. Publishing the page under `PAGE_MID_COPY` and only
-/// then stamping `page_echo` is the whole interlock: the reply snapshot reads
-/// offset 0 first, so a host that observes `page_echo == page` is reading that
+/// then stamping `burst_page_echo` is the whole interlock: the reply snapshot reads
+/// offset 0 first, so a host that observes `burst_page_echo == page` is reading that
 /// page's samples, and every other interleave reads back a value it rejects.
 pub fn poll_page(shared: &Shared) {
     if STATE.load(Ordering::Relaxed) != state::DONE {
         return;
     }
     let p = shared.table.region_ptr();
-    // SAFETY: `page` is transport-owned, read raw-volatile; the BURST window
+    // SAFETY: `burst_page` is transport-owned, read raw-volatile; the BURST window
     // is RO to the host and written only here and from the PFIC HIGH vectors,
     // which touch nothing in it while Done stands.
     unsafe {
-        let page = (&raw const (*p).control.burst.page).read_volatile();
-        if (&raw const (*p).burst.window.page_echo).read_volatile() == page {
+        let page = (&raw const (*p).control.burst.burst_page).read_volatile();
+        if (&raw const (*p).burst.window.burst_page_echo).read_volatile() == page {
             return;
         }
         let Some((from, to)) = page_span(page) else {
             return;
         };
         let w = &raw mut (*p).burst.window;
-        (&raw mut (*w).page_echo).write_volatile(PAGE_MID_COPY);
+        (&raw mut (*w).burst_page_echo).write_volatile(PAGE_MID_COPY);
         compiler_fence(Ordering::SeqCst);
         let src = BURST_BUF.get() as *const u16;
-        let dst = (&raw mut (*w).samples) as *mut u16;
+        let dst = (&raw mut (*w).burst_samples) as *mut u16;
         for (i, at) in (from..to).enumerate() {
             dst.add(i).write_volatile(src.add(at).read_volatile());
         }
         compiler_fence(Ordering::SeqCst);
-        (&raw mut (*w).page_echo).write_volatile(page);
+        (&raw mut (*w).burst_page_echo).write_volatile(page);
     }
 }
 
@@ -520,16 +520,16 @@ mod tests {
         /// One arm request at `duty`: the state it publishes.
         fn arm(&self, duty: i16) -> u8 {
             self.set(|t| {
-                t.control.burst.duty_q15 = duty;
-                t.control.burst.arm = 1;
+                t.control.burst.burst_duty_q15 = duty;
+                t.control.burst.burst_arm = 1;
             });
             self.tick();
-            self.shared.table.with(|t| t.burst.window.state)
+            self.shared.table.with(|t| t.burst.window.burst_state)
         }
 
         /// Drop the arm; one tick returns the FSM to IDLE.
         fn release(&self) {
-            self.set(|t| t.control.burst.arm = 0);
+            self.set(|t| t.control.burst.burst_arm = 0);
             self.tick();
             assert_eq!(STATE.load(Ordering::Relaxed), state::IDLE);
         }

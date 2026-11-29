@@ -10,6 +10,7 @@ use osc_measure::board;
 use osc_measure::inputs::{Measured, ShelfRecord, ThermalInputs, Tuning};
 use osc_measure::policy::{CurrentLoop, Observer, PolicyFile, PotJump, StallRelease, Yield};
 use osc_measure::rules::{Kind, rules};
+use osc_measure::state::current;
 use osc_measure::{Inputs, Missing, Nameplate, Outcome, Policy, build};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -56,12 +57,14 @@ struct Record {
     fields: BTreeMap<String, RecordField>,
 }
 
+/// The set of record as it was written: it names three fields as the table
+/// did then, which `current` reads under today's names.
 fn record() -> Record {
     load("testdata/mg90-d/set-of-record.json")
 }
 
 fn bound(set: &osc_measure::Set, field: &str) -> i64 {
-    match set.get(field) {
+    match set.get(current(field)) {
         Some(Outcome::Bound(e)) => e.value,
         other => panic!("{field}: {other:?}"),
     }
@@ -119,7 +122,7 @@ fn rules_reproduce_the_set_of_record() {
             assert_eq!(bound(&set, name), *now, "{name}");
             continue;
         }
-        match set.get(name) {
+        match set.get(current(name)) {
             Some(Outcome::Bound(e)) if e.value == want.value => equal += 1,
             other => wrong.push(format!("{name}: record {}, rules {other:?}", want.value)),
         }
@@ -154,7 +157,7 @@ fn bands_reproduce() {
     let set = build(&inputs());
     let mut same = 0;
     for (name, want) in &record().fields {
-        let got = match set.get(name) {
+        let got = match set.get(current(name)) {
             Some(Outcome::Bound(e)) => e.band,
             _ => None,
         };

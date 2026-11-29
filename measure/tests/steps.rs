@@ -29,7 +29,7 @@ use osc_measure::steps::{Rig, Verdict};
 use osc_servo_core::regions::control::addr::lifecycle::{
     BUS_DEADMAN_TICKS, MODE, TORQUE_ENABLE as TORQUE,
 };
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR as CHUNK0, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR as CHUNK0, TEL_COUNT};
 
 const OSC_EXCHANGE: u8 = 0x20;
 
@@ -310,7 +310,16 @@ fn rest_on_the_simulated_servo_accepts_and_moves_nothing() {
             (meta["rows"].as_u64(), meta["lost"].as_array().map(Vec::len)),
             (Some(ROWS as u64), Some(0))
         );
-        assert!(meta["sense"]["gain_milli"].is_u64());
+        for key in ["gain_milli", "vmotor_div_top", "vmotor_div_bot"] {
+            assert!(meta["sense"][key].is_u64(), "{key}");
+        }
+        for renamed in [
+            "shunt_gain_milli",
+            "vmotor_div_top_ohm",
+            "vmotor_div_bot_ohm",
+        ] {
+            assert!(meta["sense"].get(renamed).is_none(), "{renamed}");
+        }
     }
 }
 
@@ -538,7 +547,7 @@ mod probe {
     };
     use osc_servo_core::regions::config::addr::pos_phys::POS_MIN_PHYS_COUNTS;
     use osc_servo_core::regions::config::addr::pos_soft::POS_MIN_SOFT_COUNTS as SOFT;
-    use osc_servo_core::regions::control::addr::burst::{ARM, DUTY_Q15};
+    use osc_servo_core::regions::control::addr::burst::{BURST_ARM, BURST_DUTY_Q15};
 
     fn board() -> Board {
         common::board()
@@ -619,7 +628,9 @@ mod probe {
     }
 
     fn armed(w: &Writes) -> bool {
-        w.borrow().iter().any(|(a, _)| *a == ARM || *a == DUTY_Q15)
+        w.borrow()
+            .iter()
+            .any(|(a, _)| *a == BURST_ARM || *a == BURST_DUTY_Q15)
     }
 
     #[test]
@@ -831,9 +842,9 @@ mod probe {
     fn a_refused_arm_ends_through_the_way_out() {
         let (mut c, writes, rest) = rested(BaudRate::B3000000);
         c.pipe_mut().on_write = Box::new(|addr, _, p| {
-            if addr == ARM {
+            if addr == BURST_ARM {
                 p.sim_mut()
-                    .servo_table_mut(0, |t| t.burst.window.state = burst::STATE_REJECTED);
+                    .servo_table_mut(0, |t| t.burst.window.burst_state = burst::STATE_REJECTED);
             }
             false
         });
@@ -865,7 +876,7 @@ mod probe {
         let (mut c, _, rest) = rested(BaudRate::B3000000);
         let mut cut = true;
         c.pipe_mut().on_write = Box::new(move |addr, _, _| {
-            let now = addr == DUTY_Q15 && cut;
+            let now = addr == BURST_DUTY_Q15 && cut;
             cut &= !now;
             now
         });

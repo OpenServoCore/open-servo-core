@@ -1509,7 +1509,7 @@ mod tests {
                     hold: true
                 },
                 Sent::Write {
-                    addr: addr(&d, "chunk0_addr"),
+                    addr: addr(&d, "tel_chunk0_addr"),
                     data: arm,
                     hold: true
                 },

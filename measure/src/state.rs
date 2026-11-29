@@ -18,9 +18,24 @@ const ORIGIN: &str = "servo-state";
 /// The register a record read on CALIB layout 7 holds and no servo has
 /// since: a restore never writes it.
 const OLD_STAMP: &str = "plant_stamp";
-/// Registers a record names as the servo it was read on did, by today's
-/// names: the bytes are the same.
-const RENAMED: [(&str, &str); 1] = [("i_cont_counts", "yield_current_counts")];
+/// The fields the descriptor names otherwise now, old name to new: the
+/// bytes are the same. A set or a record written before holds the old
+/// name; a set loads as it was written, under the new name's protection,
+/// and a restore, an install and a check take the old name as the new.
+pub const RENAMED: [(&str, &str); 4] = [
+    ("i_cont_counts", "yield_current_counts"),
+    ("recip_ke_q", "recip_ke_q610"),
+    ("ke_vpc_q", "ke_vpc_q412"),
+    ("stall_tau_trip_counts", "collision_trip_counts"),
+];
+
+/// Today's name of a field a set or a record names.
+pub fn current(name: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map_or(name, |(_, new)| new)
+}
 
 pub(crate) fn field<'a>(d: &'a Descriptor, name: &str) -> Result<&'a Field, Error> {
     d.field(name)
@@ -269,10 +284,7 @@ impl Record {
                 continue;
             }
             let value = fields.get(name).cloned().unwrap_or(Value::Null);
-            let name = RENAMED
-                .iter()
-                .find(|(old, _)| *old == name)
-                .map_or(name, |(_, new)| new);
+            let name = current(name);
             let mut e = Map::new();
             e.insert("value".into(), value);
             own(&mut e);

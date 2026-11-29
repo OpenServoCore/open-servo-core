@@ -93,10 +93,10 @@ impl Sense {
         };
         Ok(Sense {
             shunt_r_mohm: n("shunt_r_mohm")?,
-            gain_milli: n("gain_milli")?,
+            gain_milli: n("shunt_gain_milli")?,
             vdd_mv: n("vdd_mv")?,
-            vmotor_div_top: n("vmotor_div_top")?,
-            vmotor_div_bot: n("vmotor_div_bot")?,
+            vmotor_div_top: n("vmotor_div_top_ohm")?,
+            vmotor_div_bot: n("vmotor_div_bot_ohm")?,
             vbus_div_top: n("vbus_div_top_ohm")?,
             vbus_div_bot: n("vbus_div_bot_ohm")?,
             rail_drop_mv: n("rail_drop_mv")?,

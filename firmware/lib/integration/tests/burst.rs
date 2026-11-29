@@ -6,11 +6,15 @@
 use osc_integration::sim::{Source, WireFrame, assert_valid, instruction, status};
 use osc_protocol::wire::{Id, Inst, Opcode, ResultCode};
 use osc_servo_core::regions::BURST_BASE_ADDR;
-use osc_servo_core::regions::burst::addr::window::{CHANS_ECHO, FRAME_LEN, SAMPLES_LEN};
+use osc_servo_core::regions::burst::addr::window::{
+    BURST_CHANS_ECHO, BURST_FRAME_LEN, BURST_SAMPLES_LEN,
+};
 use osc_servo_core::regions::burst::{
     PAGE_SAMPLES, PAGES, chans, dir, frame_len, page_span, state,
 };
-use osc_servo_core::regions::control::addr::burst::{ARM, CHANS, DUTY_Q15, PAGE};
+use osc_servo_core::regions::control::addr::burst::{
+    BURST_ARM, BURST_CHANS, BURST_DUTY_Q15, BURST_PAGE,
+};
 use rstest::rstest;
 use rstest_reuse::apply;
 
@@ -56,16 +60,16 @@ fn write_args(addr: u16, data: &[u8]) -> Vec<u8> {
 fn tel_count_write_parks_while_a_shunt_burst_is_armed_or_capturing() {
     use osc_integration::sim::Sim;
     use osc_servo_core::BaudRate;
-    use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+    use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
     use osc_servo_core::regions::telemetry::addr::tick::POS;
     use osc_servo_core::tel::Chunks;
     let row = Chunks::one(POS, 2).to_le_bytes();
     for (st, streams) in [(state::ARMED, 0), (state::CAPTURING, 0), (state::DONE, 1)] {
         let mut sim = Sim::new(BaudRate::B3000000);
         let s = sim.add_servo(ID5);
-        sim.servo_table_mut(s, |t| t.burst.window.state = st);
+        sim.servo_table_mut(s, |t| t.burst.window.burst_state = st);
         for (addr, v) in [
-            (CHUNK0_ADDR, &row[..]),
+            (TEL_CHUNK0_ADDR, &row[..]),
             (TEL_COUNT, &16u16.to_le_bytes()[..]),
         ] {
             sim.host_send(&instruction(ID5, Opcode::Write, 0, &write_args(addr, v)));
@@ -99,20 +103,20 @@ fn burst_duty_over_duty_max_is_validation(baud_idx: u8) {
         ID5,
         Opcode::Write,
         0,
-        &write_args(DUTY_Q15, &2000i16.to_le_bytes()),
+        &write_args(BURST_DUTY_Q15, &2000i16.to_le_bytes()),
     ));
     let frames = sim.run();
 
     let (inst, _) = status(sole_reply(&frames));
     assert_eq!(inst.result(), Some(ResultCode::Validation));
-    assert_eq!(sim.servo_table(s, |t| t.control.burst.duty_q15), 0);
+    assert_eq!(sim.servo_table(s, |t| t.control.burst.burst_duty_q15), 0);
 
     // The rule is |duty| <= duty_max: the negative step rejects the same way.
     sim.host_send(&instruction(
         ID5,
         Opcode::Write,
         0,
-        &write_args(DUTY_Q15, &(-2000i16).to_le_bytes()),
+        &write_args(BURST_DUTY_Q15, &(-2000i16).to_le_bytes()),
     ));
     let (inst, _) = status(sole_reply(&sim.run()));
     assert_eq!(inst.result(), Some(ResultCode::Validation));
@@ -122,11 +126,14 @@ fn burst_duty_over_duty_max_is_validation(baud_idx: u8) {
         ID5,
         Opcode::Write,
         0,
-        &write_args(DUTY_Q15, &(-1000i16).to_le_bytes()),
+        &write_args(BURST_DUTY_Q15, &(-1000i16).to_le_bytes()),
     ));
     let (inst, _) = status(sole_reply(&sim.run()));
     assert_eq!(inst.result(), Some(ResultCode::Ok));
-    assert_eq!(sim.servo_table(s, |t| t.control.burst.duty_q15), -1000);
+    assert_eq!(
+        sim.servo_table(s, |t| t.control.burst.burst_duty_q15),
+        -1000
+    );
 }
 
 #[apply(matrix)]
@@ -140,18 +147,18 @@ fn burst_chans_past_the_extras_is_validation(baud_idx: u8) {
         ID5,
         Opcode::Write,
         0,
-        &write_args(CHANS, &[chans::ALL + 1]),
+        &write_args(BURST_CHANS, &[chans::ALL + 1]),
     ));
     let (inst, _) = status(sole_reply(&sim.run()));
     assert_eq!(inst.result(), Some(ResultCode::Validation));
-    assert_eq!(sim.servo_table(s, |t| t.control.burst.chans), 0);
+    assert_eq!(sim.servo_table(s, |t| t.control.burst.burst_chans), 0);
 
     // The byte behind it is alignment, reserved like the tail it came from.
     sim.host_send(&instruction(
         ID5,
         Opcode::Write,
         0,
-        &write_args(CHANS + 1, &[0]),
+        &write_args(BURST_CHANS + 1, &[0]),
     ));
     let (inst, _) = status(sole_reply(&sim.run()));
     assert_eq!(inst.result(), Some(ResultCode::Access));
@@ -162,11 +169,11 @@ fn burst_chans_past_the_extras_is_validation(baud_idx: u8) {
             ID5,
             Opcode::Write,
             0,
-            &write_args(CHANS, &[mask]),
+            &write_args(BURST_CHANS, &[mask]),
         ));
         let (inst, _) = status(sole_reply(&sim.run()));
         assert_eq!(inst.result(), Some(ResultCode::Ok), "chans {mask}");
-        assert_eq!(sim.servo_table(s, |t| t.control.burst.chans), mask);
+        assert_eq!(sim.servo_table(s, |t| t.control.burst.burst_chans), mask);
     }
 }
 
@@ -174,7 +181,7 @@ fn burst_chans_past_the_extras_is_validation(baud_idx: u8) {
 fn burst_window_rejects_host_writes(baud_idx: u8) {
     let mut sim = sim(baud_idx);
     let s = sim.add_servo(ID5);
-    sim.servo_table_mut(s, |t| t.burst.window.state = state::DONE);
+    sim.servo_table_mut(s, |t| t.burst.window.burst_state = state::DONE);
 
     // Every byte of the section is chip-owned; a host write is an access fault,
     // not a silent no-op.
@@ -182,14 +189,17 @@ fn burst_window_rejects_host_writes(baud_idx: u8) {
         BURST_BASE_ADDR,
         BURST_BASE_ADDR + 1,
         BURST_BASE_ADDR + 2,
-        CHANS_ECHO,
-        FRAME_LEN,
+        BURST_CHANS_ECHO,
+        BURST_FRAME_LEN,
     ] {
         sim.host_send(&instruction(ID5, Opcode::Write, 0, &write_args(addr, &[7])));
         let (inst, _) = status(sole_reply(&sim.run()));
         assert_eq!(inst.result(), Some(ResultCode::Access), "addr {addr:#x}");
     }
-    assert_eq!(sim.servo_table(s, |t| t.burst.window.state), state::DONE);
+    assert_eq!(
+        sim.servo_table(s, |t| t.burst.window.burst_state),
+        state::DONE
+    );
 }
 
 #[apply(matrix)]
@@ -198,15 +208,15 @@ fn one_read_returns_the_page_and_the_header(baud_idx: u8) {
     let s = sim.add_servo(ID5);
     sim.servo_table_mut(s, |t| {
         let w = &mut t.burst.window;
-        w.page_echo = 3;
-        w.state = state::DONE;
-        w.samples_len = (PAGES * PAGE_SAMPLES) as u16;
-        w.step_index = 481;
-        w.start_cnt = 640;
-        w.pwm_arr = 1200;
-        w.start_dir = dir::DOWN;
-        w.restore_dir = dir::DOWN;
-        for (i, s) in w.samples.iter_mut().enumerate() {
+        w.burst_page_echo = 3;
+        w.burst_state = state::DONE;
+        w.burst_samples_len = (PAGES * PAGE_SAMPLES) as u16;
+        w.burst_step_index = 481;
+        w.burst_start_cnt = 640;
+        w.burst_pwm_period_ticks = 1200;
+        w.burst_start_dir = dir::DOWN;
+        w.burst_restore_dir = dir::DOWN;
+        for (i, s) in w.burst_samples.iter_mut().enumerate() {
             *s = 0x0400 + i as u16;
         }
     });
@@ -224,7 +234,7 @@ fn one_read_returns_the_page_and_the_header(baud_idx: u8) {
     assert_eq!(payload.len(), HEADER_AND_PAGE as usize);
     assert_eq!(
         payload[0], 3,
-        "page_echo leads, so the snapshot sees it first"
+        "burst_page_echo leads, so the snapshot sees it first"
     );
     assert_eq!(payload[1], state::DONE);
     for i in 0..PAGE_SAMPLES {
@@ -240,7 +250,7 @@ fn one_read_returns_the_page_and_the_header(baud_idx: u8) {
 }
 
 /// The frame words sit one past the page READ, so a host fetches them with
-/// the header: `samples_len` through `frame_len` in one READ.
+/// the header: `burst_samples_len` through `burst_frame_len` in one READ.
 #[apply(matrix)]
 fn header_read_carries_the_frame_words(baud_idx: u8) {
     let mut sim = sim(baud_idx);
@@ -248,19 +258,19 @@ fn header_read_carries_the_frame_words(baud_idx: u8) {
     let mask = chans::VMOTOR_A | chans::VBUS;
     sim.servo_table_mut(s, |t| {
         let w = &mut t.burst.window;
-        w.samples_len = (PAGES * PAGE_SAMPLES) as u16;
-        w.step_index = 480;
-        w.restore_dir = dir::DOWN;
-        w.chans_echo = mask;
-        w.frame_len = frame_len(mask);
+        w.burst_samples_len = (PAGES * PAGE_SAMPLES) as u16;
+        w.burst_step_index = 480;
+        w.burst_restore_dir = dir::DOWN;
+        w.burst_chans_echo = mask;
+        w.burst_frame_len = frame_len(mask);
     });
 
-    let count = FRAME_LEN + 1 - SAMPLES_LEN;
+    let count = BURST_FRAME_LEN + 1 - BURST_SAMPLES_LEN;
     sim.host_send(&instruction(
         ID5,
         Opcode::Read,
         0,
-        &read_args(SAMPLES_LEN, count),
+        &read_args(BURST_SAMPLES_LEN, count),
     ));
     let frames = sim.run();
     let (inst, payload) = status(sole_reply(&frames));
@@ -297,9 +307,9 @@ fn step_and_arm_commit_in_one_instant(baud_idx: u8) {
     // The step target, the frame, and the arm must never be live apart: a
     // committed arm over a stale duty or mask would capture the wrong run.
     for (addr, data) in [
-        (DUTY_Q15, 8520i16.to_le_bytes().to_vec()),
-        (CHANS, vec![chans::VBUS]),
-        (ARM, vec![1]),
+        (BURST_DUTY_Q15, 8520i16.to_le_bytes().to_vec()),
+        (BURST_CHANS, vec![chans::VBUS]),
+        (BURST_ARM, vec![1]),
     ] {
         sim.host_send(&instruction(
             ID5,
@@ -312,7 +322,7 @@ fn step_and_arm_commit_in_one_instant(baud_idx: u8) {
     }
     let live = |t: &osc_servo_core::regions::ControlTable| {
         let b = &t.control.burst;
-        (b.duty_q15, b.chans, b.arm)
+        (b.burst_duty_q15, b.burst_chans, b.burst_arm)
     };
     assert_eq!(
         sim.servo_table(s, live),
@@ -336,21 +346,21 @@ fn page_walk_selects_every_page(baud_idx: u8) {
             ID5,
             Opcode::Write,
             0,
-            &write_args(PAGE, &[page]),
+            &write_args(BURST_PAGE, &[page]),
         ));
         let (inst, _) = status(sole_reply(&sim.run()));
         assert_eq!(inst.result(), Some(ResultCode::Ok));
-        assert_eq!(sim.servo_table(s, |t| t.control.burst.page), page);
+        assert_eq!(sim.servo_table(s, |t| t.control.burst.burst_page), page);
         assert!(page_span(page).is_some());
     }
 
-    // Past the last page the chip publishes nothing, so `page_echo` never
+    // Past the last page the chip publishes nothing, so `burst_page_echo` never
     // matches and the host's own reject is what stops the walk.
     sim.host_send(&instruction(
         ID5,
         Opcode::Write,
         0,
-        &write_args(PAGE, &[PAGES as u8]),
+        &write_args(BURST_PAGE, &[PAGES as u8]),
     ));
     let (inst, _) = status(sole_reply(&sim.run()));
     assert_eq!(inst.result(), Some(ResultCode::Ok));

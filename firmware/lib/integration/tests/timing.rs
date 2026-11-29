@@ -190,7 +190,7 @@ fn skewed_servo_survives_long_frame(baud_idx: u8) {
     assert_eq!(inst.result(), Some(ResultCode::Ok), "long write applies");
     assert!(data.is_empty(), "write ack is empty");
 
-    let stored = sim.servo_table(0, |t| t.profile.slots.words);
+    let stored = sim.servo_table(0, |t| t.profile.slots.profile_words);
     assert_eq!(&stored[..], &words[..], "all 64 B landed under drift");
     assert_eq!(sim.servo_diag(0).framing_drop_count, 0);
 }

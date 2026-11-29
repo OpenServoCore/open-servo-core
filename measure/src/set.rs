@@ -16,6 +16,7 @@ use sha1::{Digest, Sha1};
 use crate::nameplate::Nameplate;
 use crate::pyjson::{self, dumps, hex};
 use crate::rules::{self, Class, Outcome};
+use crate::state;
 
 pub const FORMAT: u64 = 1;
 const CLASSES: [&str; 6] = ["measured", "bench", "datasheet", "policy", "pinned", "none"];
@@ -62,7 +63,7 @@ impl Looser {
 /// kernel's use of each.
 const LOOSER: [(&str, Looser); 25] = [
     ("current_limit_counts", Looser::Up),
-    ("stall_tau_trip_counts", Looser::Up),
+    ("collision_trip_counts", Looser::Up),
     // the press arms over the yield current and folds to it; 0 reads as the cap
     ("yield_current_counts", Looser::Judged),
     ("stall_release_counts", Looser::Up),
@@ -138,6 +139,7 @@ pub fn retired(name: &str) -> bool {
 }
 
 pub fn looser(name: &str) -> Option<Looser> {
+    let name = state::current(name);
     LOOSER
         .iter()
         .chain(RETIRED.iter())
@@ -491,21 +493,27 @@ impl SetFile {
             .unwrap_or("")
     }
 
-    /// Every field's value, in the set's order.
+    /// Every field's value, in the set's order, by today's names.
     pub fn values(&self) -> Vec<(&str, &Value)> {
         self.doc
             .get("fields")
             .and_then(Value::as_object)
             .map(|f| {
                 f.iter()
-                    .filter_map(|(n, e)| Some((n.as_str(), e.get("value")?)))
+                    .filter_map(|(n, e)| Some((state::current(n), e.get("value")?)))
                     .collect()
             })
             .unwrap_or_default()
     }
 
+    /// The value of the field today's descriptor calls `name`.
     pub fn value(&self, name: &str) -> Option<&Value> {
-        self.doc.get("fields")?.get(name)?.get("value")
+        let fields = self.doc.get("fields")?;
+        let old = state::RENAMED.iter().find(|(_, new)| *new == name);
+        fields
+            .get(name)
+            .or_else(|| old.and_then(|(old, _)| fields.get(*old)))?
+            .get("value")
     }
 
     /// Where the set puts 0 deg (`center`), none in a set written before it

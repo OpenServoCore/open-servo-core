@@ -45,7 +45,7 @@ fn rig(lim: u16) -> Shared {
         t.calib.sense.v_window_min_ticks = I_FLOOR_TICKS;
         t.config.limits.current_limit_counts = lim;
         // the collision trip folds the limit on its own: not under test here
-        t.config.limits.stall_tau_trip_counts = u16::MAX;
+        t.config.limits.collision_trip_counts = u16::MAX;
         t.config.limits.openloop_zero_brake = false;
         t.control.lifecycle.mode = Mode::OpenLoop;
         // the mg90-a observer and the plant's motor model: `seed`'s gains

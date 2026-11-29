@@ -89,11 +89,11 @@ const U16: Kind = Kind::U16;
 
 pub const RULES: &[Rule] = table![
     r_q12: "r.at_25c", Format::q(U16, 12), "vcounts/ccount", Measured, r_at_25;
-    recip_ke_q: "recip_ke", Format::q(U16, 10), "(count/s)/vcount", Measured, recip_ke;
+    recip_ke_q610: "recip_ke", Format::q(U16, 10), "(count/s)/vcount", Measured, recip_ke;
     b_i_q313: "b_i", Format::q(U16, 13), "(count/s)/tick per ccount", Measured, b_i;
     fric_fc_counts: "fric_fc.cruise", Format::of(U16), "ccounts", Measured, fric_fc;
     fric_fv_q016: "fric_fv.cruise", Format::q(U16, 16), "ccounts/(count/s)", Measured, fric_fv;
-    ke_vpc_q: "ke_vpc", Format::q(U16, 12), "vcounts/(count/s)", Measured, ke_vpc;
+    ke_vpc_q412: "ke_vpc", Format::q(U16, 12), "vcounts/(count/s)", Measured, ke_vpc;
     r_brush_q12: "r_brush.off", Format::q(U16, 12), "vcounts/ccount", Policy, brush_off;
     brush_cps: "brush_cps.off", Format::of(U16), "count/s", Policy, brush_off;
     g_window_q016: "g_window.onsets", Format::q(U16, 16), "ccounts/vcount", Measured, g_window;

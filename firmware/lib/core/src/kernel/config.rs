@@ -41,8 +41,8 @@ pub mod belt {
     /// them: both Ke, the current cap and the speed ceiling. A host that
     /// models the servo derives `refused_modes` through this.
     #[inline(always)]
-    pub const fn of(recip_ke_q: u16, ke_vpc_q: u16, cap: u16, ceiling: u16) -> u8 {
-        let ke_unset = recip_ke_q == 0 || ke_vpc_q == 0;
+    pub const fn of(recip_ke_q610: u16, ke_vpc_q412: u16, cap: u16, ceiling: u16) -> u8 {
+        let ke_unset = recip_ke_q610 == 0 || ke_vpc_q412 == 0;
         let limits_unset = cap == 0 || ceiling == 0;
         (ke_unset as u8 * KE_UNSET) | (limits_unset as u8 * LIMITS_UNSET)
     }
@@ -220,7 +220,7 @@ impl KernelConfig {
         let lim = &mut self.limits;
         let m = &self.motor;
         let (cap, ceiling) = (lim.current_limit_counts, lp.speed_ceiling_cps);
-        self.belt = belt::of(m.recip_ke_q, m.ke_vpc_q, cap, ceiling);
+        self.belt = belt::of(m.recip_ke_q610, m.ke_vpc_q412, cap, ceiling);
         let limits_unset = cap == 0 || ceiling == 0;
         self.unset_flag = limits_unset as u8 * limits::flag::UNSET;
         // Resolved here, so the tick tests nothing. While a limit is unset

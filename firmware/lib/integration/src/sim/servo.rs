@@ -50,8 +50,8 @@ pub struct BoardFile {
 /// `Precomputed` hands it the kernel.
 pub const DEV_V006_RAIL_FLOOR_COUNTS: u16 = osc_servo_core::regions::config::vmotor_counts(
     DEV_V006_RAIL_FLOOR_MV,
-    DEV_V006_SENSE.vmotor_div_top as u32,
-    DEV_V006_SENSE.vmotor_div_bot as u32,
+    DEV_V006_SENSE.vmotor_div_top_ohm as u32,
+    DEV_V006_SENSE.vmotor_div_bot_ohm as u32,
     DEV_V006_SENSE.vdd_mv,
 );
 

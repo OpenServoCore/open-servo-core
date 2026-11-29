@@ -1,16 +1,16 @@
 //! BURST region: readback surface for the high-rate shunt capture. The buffer
 //! is `BURST_LEN` raw codes, frame by frame: the shunt, then each extra
-//! channel `control.burst.chans` selected (`chans::INTERLEAVE` puts a shunt
+//! channel `control.burst.burst_chans` selected (`chans::INTERLEAVE` puts a shunt
 //! ahead of every extra). That is far past the `MAX_PAYLOAD` reply ceiling,
 //! so it is exposed as a paged span instead of a field: the
-//! host selects `control.burst.page` and one READ from the section base
-//! returns that page plus the per-page header. `chans_echo` / `frame_len` sit
+//! host selects `control.burst.burst_page` and one READ from the section base
+//! returns that page plus the per-page header. `burst_chans_echo` / `burst_frame_len` sit
 //! past that READ and hold for the whole capture. All-RO; the chip is the
 //! sole writer.
 //!
-//! The page handshake carries no lock. The copier writes `page_echo =
-//! PAGE_MID_COPY`, then the samples, then `page_echo = page`; the reply
-//! snapshot reads offset 0 first, so an observed `page_echo == page` proves
+//! The page handshake carries no lock. The copier writes `burst_page_echo =
+//! PAGE_MID_COPY`, then the samples, then `burst_page_echo = page`; the reply
+//! snapshot reads offset 0 first, so an observed `burst_page_echo == page` proves
 //! the samples behind it belong to that page. Any interleave reads back
 //! `PAGE_MID_COPY` or the previous page and the host retries.
 
@@ -25,10 +25,10 @@ pub const PAGE_SAMPLES: usize = 120;
 /// Readback pages covering the buffer.
 pub const PAGES: usize = BURST_LEN / PAGE_SAMPLES;
 
-/// `page_echo` while the copier is mid-page: matches no valid page.
+/// `burst_page_echo` while the copier is mid-page: matches no valid page.
 pub const PAGE_MID_COPY: u8 = 0xFF;
 
-/// `state` values. Plain consts, not an `Enum` derive: the field is RO, so no
+/// `burst_state` values. Plain consts, not an `Enum` derive: the field is RO, so no
 /// discriminant validation ever runs on it and a u8 cannot be made unsound.
 pub mod state {
     pub const IDLE: u8 = 0;
@@ -38,7 +38,7 @@ pub mod state {
     pub const REJECTED: u8 = 4;
 }
 
-/// `control.burst.chans` bits. The shunt is always slot 0 of a frame; the
+/// `control.burst.burst_chans` bits. The shunt is always slot 0 of a frame; the
 /// selected extras follow in bit order. `INTERLEAVE` puts another shunt slot
 /// ahead of every extra after the first, so the shunt keeps every second
 /// conversion however many extras ride along: `VMOTOR_A | VMOTOR_B |
@@ -66,7 +66,7 @@ pub const fn frame_len(mask: u8) -> u8 {
 /// The widest frame: a shunt ahead of every extra.
 pub const FRAME_MAX: usize = frame_len(chans::ALL) as usize;
 
-/// `start_dir` / `restore_dir` encoding: the TIM1 CTLR1.DIR bit verbatim, so
+/// `burst_start_dir` / `burst_restore_dir` encoding: the TIM1 CTLR1.DIR bit verbatim, so
 /// the published byte reads as the silicon does. Under center-aligned PWM DOWN
 /// is the crest-to-trough half, which is where a peak scan's TC lands.
 pub mod dir {
@@ -85,38 +85,38 @@ pub const fn page_span(page: u8) -> Option<(usize, usize)> {
     Some((at, at + PAGE_SAMPLES))
 }
 
-/// One READ from the section base returns `samples` for the selected page and
+/// One READ from the section base returns `burst_samples` for the selected page and
 /// every per-page header word, so a host never has to correlate two replies.
-/// `step_index` is measured from the DMA counter at the step, not assumed;
-/// `start_cnt` / `start_dir` / `pwm_arr` cross-check the trace's own PWM
-/// edges, which are the ruler. `restore_dir` is a constant DOWN, the geometry
+/// `burst_step_index` is measured from the DMA counter at the step, not assumed;
+/// `burst_start_cnt` / `burst_start_dir` / `burst_pwm_period_ticks` cross-check the trace's own PWM
+/// edges, which are the ruler. `burst_restore_dir` is a constant DOWN, the geometry
 /// the restore builds (crest scan second, trough slots at offset 0); it is not
 /// measured.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct BurstWindow {
     #[ct_field(access = ro)]
-    pub page_echo: u8,
+    pub burst_page_echo: u8,
     #[ct_field(access = ro)]
-    pub state: u8,
+    pub burst_state: u8,
     #[ct_field(access = ro)]
-    pub samples: [u16; PAGE_SAMPLES],
+    pub burst_samples: [u16; PAGE_SAMPLES],
     #[ct_field(access = ro)]
-    pub samples_len: u16,
+    pub burst_samples_len: u16,
     #[ct_field(access = ro)]
-    pub step_index: u16,
+    pub burst_step_index: u16,
     #[ct_field(access = ro)]
-    pub start_cnt: u16,
+    pub burst_start_cnt: u16,
     #[ct_field(access = ro)]
-    pub pwm_arr: u16,
+    pub burst_pwm_period_ticks: u16,
     #[ct_field(access = ro)]
-    pub start_dir: u8,
+    pub burst_start_dir: u8,
     #[ct_field(access = ro)]
-    pub restore_dir: u8,
+    pub burst_restore_dir: u8,
     #[ct_field(access = ro)]
-    pub chans_echo: u8,
+    pub burst_chans_echo: u8,
     #[ct_field(access = ro)]
-    pub frame_len: u8,
+    pub burst_frame_len: u8,
     #[ct_field(skip)]
     pub _rsvd: [u8; 2],
 }
@@ -149,15 +149,15 @@ mod tests {
     #[test]
     fn one_read_covers_the_page_and_the_header() {
         use addr::window;
-        assert_eq!(window::PAGE_ECHO, crate::regions::BURST_BASE_ADDR);
-        assert_eq!(window::SAMPLES, window::PAGE_ECHO + 2);
+        assert_eq!(window::BURST_PAGE_ECHO, crate::regions::BURST_BASE_ADDR);
+        assert_eq!(window::BURST_SAMPLES, window::BURST_PAGE_ECHO + 2);
         assert_eq!(
-            window::SAMPLES_LEN,
-            window::SAMPLES + 2 * PAGE_SAMPLES as u16
+            window::BURST_SAMPLES_LEN,
+            window::BURST_SAMPLES + 2 * PAGE_SAMPLES as u16
         );
-        assert_eq!(window::RESTORE_DIR, window::SAMPLES_LEN + 9);
+        assert_eq!(window::BURST_RESTORE_DIR, window::BURST_SAMPLES_LEN + 9);
         assert_eq!(
-            window::RESTORE_DIR + 1 - window::PAGE_ECHO,
+            window::BURST_RESTORE_DIR + 1 - window::BURST_PAGE_ECHO,
             osc_protocol::wire::MAX_PAYLOAD as u16
         );
     }

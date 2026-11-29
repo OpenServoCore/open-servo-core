@@ -288,7 +288,7 @@ impl LimitState {
     /// Press: the held current over `yield_current` with the pot observer's
     /// |omega_hat| under stall_omega_max for stall_time_ticks, so a jam at
     /// any duty over the yield current trips and the cap never moves
-    /// the trip point; or a tau_d spike past stall_tau_trip_counts
+    /// the trip point; or a tau_d spike past collision_trip_counts
     /// (collision). Yield folds to `yield_current` until the held current reads
     /// under stall_release_counts: the current, not tau_d, because tau_d
     /// is held at zero on an unidentified servo and would unfold at once.
@@ -314,7 +314,7 @@ impl LimitState {
                 self.stalled = false;
                 self.stall_ticks = 0;
             }
-            let mut trip = inp.tau_d_abs_counts > cfg.stall_tau_trip_counts;
+            let mut trip = inp.tau_d_abs_counts > cfg.collision_trip_counts;
             if inp.i_held_abs > cfg.yield_current_counts as u32
                 && inp.omega_hat_abs_cps < cfg.stall_omega_max_cps as u32
             {
@@ -406,7 +406,7 @@ mod tests {
         stall_time_ticks: u32,
         yield_current_counts: u16,
         stall_release_counts: u16,
-        stall_tau_trip_counts: u16,
+        collision_trip_counts: u16,
         thermal_tau_s: u16,
         rail_floor_counts: u16,
         rail_fold_q8: u16,
@@ -423,7 +423,7 @@ mod tests {
                 stall_time_ticks: self.stall_time_ticks,
                 yield_current_counts: self.yield_current_counts,
                 stall_release_counts: self.stall_release_counts,
-                stall_tau_trip_counts: self.stall_tau_trip_counts,
+                collision_trip_counts: self.collision_trip_counts,
                 thermal_tau_s: self.thermal_tau_s,
                 ..ConfigLimits::new()
             };
@@ -483,7 +483,7 @@ mod tests {
         stall_time_ticks: 100,
         yield_current_counts: 300,
         stall_release_counts: 150,
-        stall_tau_trip_counts: 1200,
+        collision_trip_counts: 1200,
         thermal_tau_s: 2,
         rail_floor_counts: 700,
         // 6 counts per vcount: the cap 200 vcounts over the floor
@@ -718,7 +718,7 @@ mod tests {
         assert!(!st.stalled());
         // the trip off (the boot value) never fires
         let cfg = LimitCfg {
-            stall_tau_trip_counts: u16::MAX,
+            collision_trip_counts: u16::MAX,
             ..CFG
         };
         let mut st = LimitState::new();

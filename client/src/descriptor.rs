@@ -331,7 +331,7 @@ mod tests {
             {"name": "torque_enable", "addr": 384, "width": 1, "access": "rw", "kind": "bool"},
             {"name": "mode", "addr": 385, "width": 1, "access": "rw", "kind": "enum",
              "variants": [{"name": "OpenLoop", "value": 0}, {"name": "Position", "value": 3}]},
-            {"name": "words", "addr": 512, "width": 4, "access": "rw", "kind": "bytes"},
+            {"name": "profile_words", "addr": 512, "width": 4, "access": "rw", "kind": "bytes"},
             {"name": "pos", "addr": 600, "width": 2, "access": "ro", "kind": "uint"}
         ]
     }"#;
@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn bytes_round_trips_exact_length() {
         let d = minimal();
-        let f = d.field("words").unwrap();
+        let f = d.field("profile_words").unwrap();
         let v = Value::Bytes(vec![0xaa, 0xbb, 0, 0]);
         assert_eq!(encode(f, &v).unwrap(), vec![0xaa, 0xbb, 0, 0]);
         assert_eq!(decode(f, &[0xaa, 0xbb, 0, 0]).unwrap(), v);

@@ -384,7 +384,7 @@ pub fn rig(lut: &[i16; POINTS], cfg: impl FnOnce(&mut ControlTable)) -> Shared {
         c.limits.stall_time_ticks = ms_ticks(500);
         c.limits.yield_current_counts = 168;
         c.limits.stall_release_counts = 84;
-        c.limits.stall_tau_trip_counts = 2182;
+        c.limits.collision_trip_counts = 2182;
         c.limits.oc_trip_counts = 1843;
         c.limits.oc_trip_ticks = 8;
         c.limits.openloop_zero_brake = false;
@@ -396,8 +396,8 @@ pub fn rig(lut: &[i16; POINTS], cfg: impl FnOnce(&mut ControlTable)) -> Shared {
         cal.sense.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
         cal.sense.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
         cal.motor.r_q12 = q(R, 12);
-        cal.motor.ke_vpc_q = q(KE, 12);
-        cal.motor.recip_ke_q = q(1.0 / KE, 10);
+        cal.motor.ke_vpc_q412 = q(KE, 12);
+        cal.motor.recip_ke_q610 = q(1.0 / KE, 10);
         cal.motor.b_i_q313 = q(B * DECIM_MED as f64, 13);
         cal.motor.fric_fc_counts = q(FC, 0);
         cal.motor.fric_fv_q016 = q(FV, 16);
@@ -460,8 +460,8 @@ pub(crate) mod tests {
         drag: Option<(f64, f64)>,
     ) {
         let (m, r) = sh.table.with(|t| (t.calib.motor, stored_r(t)));
-        let ke = m.ke_vpc_q as f64 / 4096.0;
-        let recip = m.recip_ke_q as f64 / 1024.0;
+        let ke = m.ke_vpc_q412 as f64 / 4096.0;
+        let recip = m.recip_ke_q610 as f64 / 1024.0;
         let (fc, fv) = drag.unwrap_or((m.fric_fc_counts as f64, m.fric_fv_q016 as f64 / 65536.0));
         let fric = |omega: f64| fc + fv * omega;
         // the winding's current, the shunt's sample and the window term the

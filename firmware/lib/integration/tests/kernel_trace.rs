@@ -128,7 +128,7 @@ impl Row {
             pos: t.telemetry.tick.pos,
             current_bias_counts: t.telemetry.refs.current_bias_counts,
             theta_hat_q16: e.theta_hat_q16,
-            omega_hat_cps: e.omega_hat_cps,
+            omega_hat_cps: e.omega_hat_q16,
             tau_d_counts: e.tau_d_counts,
             i_lim_counts: e.i_lim_counts,
             t_winding_cc: e.t_winding_cc,

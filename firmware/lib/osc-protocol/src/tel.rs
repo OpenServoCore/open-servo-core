@@ -37,8 +37,8 @@ impl Chunk {
     }
 }
 
-/// A row's chunks in CONTROL order (`chunk0_addr`, `chunk0_len`,
-/// `chunk1_addr`, `chunk1_len`); a second chunk of length 0 is none.
+/// A row's chunks in CONTROL order (`tel_chunk0_addr`, `tel_chunk0_len`,
+/// `tel_chunk1_addr`, `tel_chunk1_len`); a second chunk of length 0 is none.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chunks(pub [Chunk; CHUNKS_MAX]);
 

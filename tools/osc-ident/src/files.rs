@@ -323,7 +323,7 @@ mod tests {
         "stall_time_ticks",
         "yield_current_counts",
         "stall_release_counts",
-        "stall_tau_trip_counts",
+        "collision_trip_counts",
         "oc_trip_counts",
         "oc_trip_ticks",
         "thermal_tau_s",

@@ -232,7 +232,7 @@ pub const RULES: &[Rule] = table![
     yield_current_counts: "yield_current.policy", Format::of(U16), "ccounts", Policy,
         yield_current;
     stall_release_counts: "stall_release.policy", Format::of(U16), "ccounts", Policy, stall_release;
-    stall_tau_trip_counts: "stall_tau_trip.policy", Format::of(U16), "ccounts", Policy,
+    collision_trip_counts: "stall_tau_trip.policy", Format::of(U16), "ccounts", Policy,
         stall_tau_trip;
     oc_trip_counts: "oc_trip.board", Format::of(U16), "ccounts", Board, oc_trip;
     oc_trip_ticks: "oc_trip_ticks.policy", Format::of(Kind::U8), "samples", Policy, oc_trip_ticks;

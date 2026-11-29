@@ -55,8 +55,8 @@ impl Medium {
         self.inj_on = streaming
             && self.deadman.loaded()
             && self.limit_flags & !limits::flag::PERMIT == 0
-            && inj.inject_accel_q88 != 0
-            && inj.inject_half_periods != 0;
+            && inj.bench_inject_accel_q88 != 0
+            && inj.bench_inject_half_periods != 0;
     }
 }
 
@@ -162,7 +162,7 @@ impl Medium {
             // Ke decoupling rides the profile, not an estimate
             // (`current::u_ff_vc`); Current mode has no profile
             Mode::Velocity | Mode::Position => Drive::Closed {
-                u_ff_vc: current::u_ff_vc(self.traj.omega_star_q16(), cfg.motor.ke_vpc_q),
+                u_ff_vc: current::u_ff_vc(self.traj.omega_star_q16(), cfg.motor.ke_vpc_q412),
             },
             Mode::Current => Drive::Closed { u_ff_vc: 0 },
         }

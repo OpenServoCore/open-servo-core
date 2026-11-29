@@ -163,8 +163,8 @@ mod tests {
     fn a_zero_ke_set_names_no_store_bit() {
         let sh = Shared::new();
         sh.table.with_mut(|t| {
-            t.calib.motor.recip_ke_q = 0;
-            t.calib.motor.ke_vpc_q = 0;
+            t.calib.motor.recip_ke_q610 = 0;
+            t.calib.motor.ke_vpc_q412 = 0;
         });
         sh.publish_data_state(ImageState::Loaded, ImageState::Loaded);
         assert_eq!(flags(&sh), 0);

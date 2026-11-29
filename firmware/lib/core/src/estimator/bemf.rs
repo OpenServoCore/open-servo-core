@@ -39,7 +39,7 @@ use crate::regions::config::current_counts;
 /// the reciprocal to a half's summed `drive_ticks * vdiff`.
 pub const RECIP_ARR_SHIFT: u32 = 24;
 
-/// `recip_ke_q` (CALIB motor block) Q: c/s per vcount at Q6.10. SG90-scale
+/// `recip_ke_q610` (CALIB motor block) Q: c/s per vcount at Q6.10. SG90-scale
 /// motors land ~3.6 c/s per vcount (~3700 stored, 0.03% quantization); the
 /// u16 caps at 64 c/s per vcount, 16x headroom over the rig motor.
 pub const RECIP_KE_SHIFT: u32 = 10;
@@ -171,11 +171,23 @@ impl BemfObs {
 
     /// MEDIUM-boundary close: folds the open half and returns the boxcar
     /// velocity in whole c/s when both halves are valid. `recip_arr_q24`
-    /// per `RECIP_ARR_SHIFT`, `recip_ke_q` per `RECIP_KE_SHIFT`, `r_q12`
+    /// per `RECIP_ARR_SHIFT`, `recip_ke_q610` per `RECIP_KE_SHIFT`, `r_q12`
     /// vcounts/ccount Q4.12. An unset Ke (0) yields no estimate: a zero
     /// would read as "at rest" to the velocity loop, the runaway seed.
-    pub fn close_half(&mut self, r_q12: u16, recip_ke_q: u16, recip_arr_q24: u32) -> Option<i32> {
-        self.fold(self.half_valid, PAIR, r_q12, 0, recip_ke_q, recip_arr_q24)
+    pub fn close_half(
+        &mut self,
+        r_q12: u16,
+        recip_ke_q610: u16,
+        recip_arr_q24: u32,
+    ) -> Option<i32> {
+        self.fold(
+            self.half_valid,
+            PAIR,
+            r_q12,
+            0,
+            recip_ke_q610,
+            recip_arr_q24,
+        )
     }
 
     /// The kernel's close: `close_half` behind the start-up half and the
@@ -193,13 +205,13 @@ impl BemfObs {
         duty_q15: i16,
         r_q12: u16,
         xw_q12: i32,
-        recip_ke_q: u16,
+        recip_ke_q610: u16,
         recip_arr_q24: u32,
     ) -> Option<i32> {
         let duty = duty_q15 as i32;
         if duty == 0 {
             self.flip = false;
-            return self.fold(false, STARTUP, r_q12, xw_q12, recip_ke_q, recip_arr_q24);
+            return self.fold(false, STARTUP, r_q12, xw_q12, recip_ke_q610, recip_arr_q24);
         }
         let sign = (duty >> 31) | 1;
         let flip = sign + self.drive as i32 == 0;
@@ -210,7 +222,7 @@ impl BemfObs {
             STARTUP,
             r_q12,
             xw_q12,
-            recip_ke_q,
+            recip_ke_q610,
             recip_arr_q24,
         )
     }
@@ -231,7 +243,7 @@ impl BemfObs {
         need: u8,
         r_q12: u16,
         xw: i32,
-        recip_ke_q: u16,
+        recip_ke_q610: u16,
         recip_arr_q24: u32,
     ) -> Option<i32> {
         let hist = self.hist;
@@ -259,13 +271,13 @@ impl BemfObs {
             );
             let prev = self.prev_half;
             self.prev_half = half;
-            if hist & need == need && recip_ke_q != 0 {
+            if hist & need == need && recip_ke_q610 != 0 {
                 // (a + b) / BOXCAR_TICKS * recip_ke in one truncation: the
                 // reciprocal product <= 65535 * 3277 stays i32, the i64
                 // widen holds |a + b| * that for any half sum
                 Some(q_mul(
                     prev.saturating_add(half),
-                    recip_ke_q as i32 * RECIP_BOXCAR,
+                    recip_ke_q610 as i32 * RECIP_BOXCAR,
                     RECIP_KE_SHIFT + RECIP_BOXCAR_SHIFT,
                 ))
             } else {

@@ -25,7 +25,7 @@ use osc_protocol::wire::{Inst, Opcode, RESCUE_PULSE_MIN_US, ResultCode, STREAM_F
 use osc_servo_core::BaudRate;
 use osc_servo_core::TelemetryTick;
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_DUTY;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::{estimates, tick};
 use osc_servo_core::regions::telemetry::tick_flag;
 use osc_servo_core::tel::{Chunk, Chunks, STREAM_HDR};
@@ -61,7 +61,7 @@ fn write_at(id: u8, flags: u8, addr: u16, data: &[u8]) -> Vec<u8> {
 /// frame -- an unspaced second break would abort the staged reply). Leaves
 /// the caller to write `tel_count` and run for the count-ack + burst.
 fn prime_chunks(sim: &mut Sim, c: Chunks) {
-    sim.host_send(&write_at(ID5, 0, CHUNK0_ADDR, &c.to_le_bytes()));
+    sim.host_send(&write_at(ID5, 0, TEL_CHUNK0_ADDR, &c.to_le_bytes()));
     let frames = sim.run();
     assert_eq!(
         status(&frames[frames.len() - 1]).0.result(),
@@ -237,7 +237,7 @@ fn burst_hold_commit() {
     let mut arm = ROW.to_le_bytes().to_vec();
     arm.extend_from_slice(&24u16.to_le_bytes());
     for w in [
-        write_at(ID5, Inst::FLAG_HOLD, CHUNK0_ADDR, &arm),
+        write_at(ID5, Inst::FLAG_HOLD, TEL_CHUNK0_ADDR, &arm),
         write_u16(ID5, Inst::FLAG_HOLD, GOAL_DUTY, 0x0100),
     ] {
         sim.host_send(&w);
@@ -252,7 +252,7 @@ fn burst_hold_commit() {
         );
     }
     let (row, duty) = sim.servo_table(s, |t| {
-        (t.control.tel.chunk0_len, t.control.lifecycle.goal_duty)
+        (t.control.tel.tel_chunk0_len, t.control.lifecycle.goal_duty)
     });
     assert_eq!((row, duty), (0, 0), "held writes stay staged");
 
@@ -277,7 +277,7 @@ fn burst_hold_commit() {
         assert_eq!(status(f).1, expect_payload(24, i), "frame {i} payload");
     }
     let (row, duty) = sim.servo_table(s, |t| {
-        (t.control.tel.chunk0_len, t.control.lifecycle.goal_duty)
+        (t.control.tel.tel_chunk0_len, t.control.lifecycle.goal_duty)
     });
     assert_eq!((row, duty), (8, 0x0100), "COMMIT applied the batch");
 

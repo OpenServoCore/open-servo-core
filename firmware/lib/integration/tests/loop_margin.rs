@@ -2,8 +2,8 @@
 //! ([`mg90_d`]), read the way a host reads them on the servo. The loop-margin
 //! stimulus rides a triangle on the velocity loop's reference in
 //! Velocity mode while a TEL burst streams under the bus dead-man; one row
-//! a medium period carries `theta_hat_q16`, `omega_hat_cps` and
-//! `omega_ref_cps`, and at the
+//! a medium period carries `theta_hat_q16`, `omega_hat_q16` and
+//! `bench_omega_ref_q16`, and at the
 //! triangle's frequency, with U, W and TH those rows' fundamentals over whole
 //! cycles (TH through the period difference):
 //!
@@ -92,7 +92,7 @@ fn window_open_cps() -> f64 {
         let floor =
             t.calib.sense.i_window_min_ticks as f64 / mg90::ARR as f64 * mg90_d::VBUS as f64;
         let r = m.r_q12 as f64 / 4096.0;
-        (floor - mg90_d::DRAG_FC * r) / (m.ke_vpc_q as f64 / 4096.0)
+        (floor - mg90_d::DRAG_FC * r) / (m.ke_vpc_q412 as f64 / 4096.0)
     })
 }
 
@@ -103,8 +103,8 @@ fn burst(plant: Plant, n: u16, periods: usize, cfg: impl FnOnce(&mut ControlTabl
         t.control.lifecycle.mode = Mode::Velocity;
         t.control.lifecycle.goal_velocity = dir * plant.cruise;
         t.control.lifecycle.bus_deadman_ticks = u16::MAX;
-        t.control.inject.inject_accel_q88 = slope_q88(n);
-        t.control.inject.inject_half_periods = n;
+        t.control.inject.bench_inject_accel_q88 = slope_q88(n);
+        t.control.inject.bench_inject_half_periods = n;
         cfg(t);
     });
     let timing = if plant.quiet {
@@ -156,9 +156,9 @@ fn burst(plant: Plant, n: u16, periods: usize, cfg: impl FnOnce(&mut ControlTabl
             rows.theta
                 .push(t.telemetry.estimates.theta_hat_q16 as f64 / 65536.0);
             rows.omega
-                .push(t.telemetry.estimates.omega_hat_cps as f64 / 65536.0);
+                .push(t.telemetry.estimates.omega_hat_q16 as f64 / 65536.0);
             rows.u
-                .push(t.telemetry_ext.inject.omega_ref_cps as f64 / 65536.0);
+                .push(t.telemetry_ext.inject.bench_omega_ref_q16 as f64 / 65536.0);
         });
     }
     rows
@@ -362,7 +362,7 @@ fn phase_floor(pts: &[(f64, C)]) -> f64 {
 /// 125 Hz around its crossover; the Nyquist point is its gain margin.
 const SPEED: [u16; 8] = [40, 30, 25, 20, 15, 12, 10, 8];
 /// The position loop's band: 2 Hz to 20 Hz around its crossover, from the
-/// ceiling the kernel reads `inject_half_periods` at.
+/// ceiling the kernel reads `bench_inject_half_periods` at.
 const POSITION: [u16; 8] = [512, 400, 300, 200, 150, 100, 70, 50];
 
 struct Sweep {

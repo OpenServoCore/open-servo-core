@@ -20,7 +20,7 @@ use osc_servo_core::kernel::DECIM_MED;
 use osc_servo_core::persist::{CalibImage, Slot};
 use osc_servo_core::pos_lut::{INTERVALS, PAGE_POINTS, PAGES, POINTS, cmd, interp_q4, state};
 use osc_servo_core::regions::CALIB_BASE_ADDR;
-use osc_servo_core::regions::calib::addr::motor::{KE_VPC_Q, RECIP_KE_Q};
+use osc_servo_core::regions::calib::addr::motor::{KE_VPC_Q412, RECIP_KE_Q610};
 use osc_servo_core::regions::calib::addr::pot::{RAW_MAX, RAW_MIN};
 use osc_servo_core::regions::control::addr::lifecycle::TORQUE_ENABLE;
 use osc_servo_core::regions::control::addr::pos_lut::{
@@ -141,8 +141,8 @@ fn array(sim: &Sim, s: usize) -> [i16; POINTS] {
 /// clear, nothing unsaved, the identity in place.
 fn mg90_servo(sim: &mut Sim, store: &'static RamStore) -> usize {
     let s = sim.add_servo_with_store(ID5, store);
-    write_ok(sim, RECIP_KE_Q, &3700u16.to_le_bytes());
-    write_ok(sim, KE_VPC_Q, &1150u16.to_le_bytes());
+    write_ok(sim, RECIP_KE_Q610, &3700u16.to_le_bytes());
+    write_ok(sim, KE_VPC_Q412, &1150u16.to_le_bytes());
     write_ok(sim, RAW_MIN, &MG90_A_MIN.to_le_bytes());
     write_ok(sim, RAW_MAX, &MG90_A_MAX.to_le_bytes());
     assert_eq!(mgmt(sim, MgmtOp::Save), ResultCode::Ok);

@@ -80,7 +80,7 @@ impl Family {
             l.stall_release_counts = self.yield_current / 2;
             l.stall_response = response;
             l.stall_time_ticks = ms_ticks(STALL_MS);
-            l.stall_tau_trip_counts = u16::MAX;
+            l.collision_trip_counts = u16::MAX;
             // the budget is not under test here: a 66 s constant
             l.thermal_tau_s = 66;
             l.openloop_zero_brake = false;

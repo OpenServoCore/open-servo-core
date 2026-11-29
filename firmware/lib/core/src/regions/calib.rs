@@ -23,11 +23,11 @@ pub struct CalibSense {
     #[ct_field(access = ro)]
     pub shunt_r_mohm: u16,
     #[ct_field(access = ro)]
-    pub gain_milli: u16,
+    pub shunt_gain_milli: u16,
     #[ct_field(access = ro)]
-    pub vmotor_div_top: u16,
+    pub vmotor_div_top_ohm: u16,
     #[ct_field(access = ro)]
-    pub vmotor_div_bot: u16,
+    pub vmotor_div_bot_ohm: u16,
     pub vdd_mv: u16,
     #[ct_field(access = ro)]
     pub tick_hz: u16,
@@ -69,11 +69,11 @@ pub struct CalibSense {
 #[derive(Copy, Clone, Block)]
 pub struct CalibMotor {
     pub r_q12: u16,
-    pub recip_ke_q: u16,
+    pub recip_ke_q610: u16,
     pub b_i_q313: u16,
     pub fric_fc_counts: u16,
     pub fric_fv_q016: u16,
-    pub ke_vpc_q: u16,
+    pub ke_vpc_q412: u16,
     #[ct_field(le = &addr::motor::R_Q12)]
     pub r_brush_q12: u16,
     pub brush_cps: u16,

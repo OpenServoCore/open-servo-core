@@ -18,7 +18,7 @@ use osc_servo_core::BaudRate;
 use osc_servo_core::budget::{self, Body, Events, Frame, PHASES, Regime};
 use osc_servo_core::kernel::{self, phase};
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_VELOCITY;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::{estimates, tick};
 use osc_servo_core::tel::{Chunk, Chunks};
 use rstest::rstest;
@@ -495,7 +495,7 @@ fn tel_burst_at(
     let rows = TEL_FRAMES * STREAM_SAMPLES_MAX as u16;
     let lane = KernelLane::at_budget(KernelLevel::AboveBus, motion);
     sim.set_kernel_lane(s, lane, start + 3 * rows as u64 * 50 + 10_000);
-    sim.host_send_at(start, &write_at(CHUNK0_ADDR, &c.to_le_bytes()));
+    sim.host_send_at(start, &write_at(TEL_CHUNK0_ADDR, &c.to_le_bytes()));
     sim.run_until(start + 2_000);
     sim.host_send_at(start + 2_000, &write_u16(TEL_COUNT, rows));
     let frames = sim
@@ -555,7 +555,7 @@ fn tel_rows_hold_one_ticks_values() {
         let lane = KernelLane::at_budget(KernelLevel::AboveBus, Motion::Moving);
         sim.set_kernel_lane(s, lane, start + 3 * rows as u64 * 50 + 10_000);
         sim.lose_tel_ticks(s, 40 + k as u32, 43 + k as u32);
-        sim.host_send_at(start, &write_at(CHUNK0_ADDR, &IDENT_RAIL.to_le_bytes()));
+        sim.host_send_at(start, &write_at(TEL_CHUNK0_ADDR, &IDENT_RAIL.to_le_bytes()));
         sim.run_until(start + 2_000);
         sim.host_send_at(start + 2_000, &write_u16(TEL_COUNT, rows));
         let frames: Vec<_> = sim
@@ -766,7 +766,11 @@ fn config_burst(how: ConfigArm, k: u64) -> (Vec<WireFrame>, u16, KernelStats) {
     let rows = TEL_FRAMES * STREAM_SAMPLES_MAX as u16;
     let lane = KernelLane::at_budget(KernelLevel::AboveBus, Motion::Moving);
     sim.set_kernel_lane(s, lane, start + 3 * rows as u64 * 50 + 10_000);
-    let mut t = exchange_at(&mut sim, start, &write_at(CHUNK0_ADDR, &SIX.to_le_bytes()));
+    let mut t = exchange_at(
+        &mut sim,
+        start,
+        &write_at(TEL_CHUNK0_ADDR, &SIX.to_le_bytes()),
+    );
     for (lo, hi) in span_runs() {
         let mut payload = lo.to_le_bytes().to_vec();
         payload.extend(sim.servo_table(s, |tb| {

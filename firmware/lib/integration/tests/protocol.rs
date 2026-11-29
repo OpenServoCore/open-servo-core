@@ -232,7 +232,7 @@ fn large_write_stages_and_applies(baud_idx: u8) {
     let (inst, _) = status(sole_reply(&frames));
     assert_eq!(inst.result(), Some(ResultCode::Ok));
     assert_eq!(sim.servo_diag(s).crc_fail_count, 0);
-    let words = sim.servo_table(s, |t| t.profile.slots.words);
+    let words = sim.servo_table(s, |t| t.profile.slots.profile_words);
     assert_eq!(words[0], 0x1234);
     assert_eq!(words[1], 0x5678);
     assert_eq!(words[2] & 0xFF, 0xAB);

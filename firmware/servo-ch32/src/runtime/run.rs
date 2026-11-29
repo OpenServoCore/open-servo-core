@@ -70,7 +70,7 @@ pub fn __run(cfg: BoardConfig, pre: Precomputed) -> ! {
                 (&raw const (*mode).refused_modes).read_volatile(),
             )
         };
-        // A host flash request (`stat_flash_ticks`) is taken and zeroed
+        // A host flash request (`bench_lamp_ticks`) is taken and zeroed
         // here. The mask folds the take against a commit landing from the
         // bus, which is the field's only other writer.
         let flash_ticks = pfic::mask_bus(|| {
@@ -79,7 +79,7 @@ pub fn __run(cfg: BoardConfig, pre: Precomputed) -> ! {
                 let field = &raw mut (*crate::runtime::statics::SHARED.table.region_ptr())
                     .control
                     .stat
-                    .stat_flash_ticks;
+                    .bench_lamp_ticks;
                 let ticks = field.read_volatile();
                 if ticks != 0 {
                     field.write_volatile(0);

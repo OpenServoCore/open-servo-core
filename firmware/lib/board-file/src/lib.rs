@@ -154,15 +154,19 @@ pub fn sim_mirror(text: &str, file: &str, prefix: &str) -> Result<String, Error>
         "pub const {prefix}_SENSE: {CORE}::CalibSense = {CORE}::CalibSense {{"
     );
     m.leaf(&mut out, "shunt_r_mohm", "calibration.shunt_r_mohm")?;
-    m.leaf(&mut out, "gain_milli", "wiring.current_sense.gain_milli")?;
     m.leaf(
         &mut out,
-        "vmotor_div_top",
+        "shunt_gain_milli",
+        "wiring.current_sense.gain_milli",
+    )?;
+    m.leaf(
+        &mut out,
+        "vmotor_div_top_ohm",
         "calibration.vmotor_divider.top_ohm",
     )?;
     m.leaf(
         &mut out,
-        "vmotor_div_bot",
+        "vmotor_div_bot_ohm",
         "calibration.vmotor_divider.bot_ohm",
     )?;
     m.leaf(&mut out, "vdd_mv", "calibration.vdd_mv")?;
@@ -300,10 +304,10 @@ pub fn sim_mirror(text: &str, file: &str, prefix: &str) -> Result<String, Error>
         "// The image's value rules on the same board (`BoardConfig::assert_valid`).\n\
          const _: () = {prefix}_PROTECTION.assert_valid(\n    \
          {prefix}_SENSE.shunt_r_mohm,\n    \
-         {prefix}_SENSE.gain_milli,\n    \
+         {prefix}_SENSE.shunt_gain_milli,\n    \
          {prefix}_SENSE.vdd_mv,\n    \
-         {prefix}_SENSE.vmotor_div_top as u32,\n    \
-         {prefix}_SENSE.vmotor_div_bot as u32,\n\
+         {prefix}_SENSE.vmotor_div_top_ohm as u32,\n    \
+         {prefix}_SENSE.vmotor_div_bot_ohm as u32,\n\
          );\n\
          const _: () = {CORE_CONFIG}::assert_rail_floor(\n    \
          {prefix}_RAIL_FLOOR_MV,\n    \

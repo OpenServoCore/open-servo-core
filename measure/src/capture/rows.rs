@@ -63,7 +63,7 @@ pub mod telemetry {
     pub const VDIFF_COUNTS: Reg = reg("vdiff_counts");
     pub const TICK_FLAGS: Reg = reg("tick_flags");
     pub const THETA_HAT_Q16: Reg = reg("theta_hat_q16");
-    pub const OMEGA_HAT_CPS: Reg = reg("omega_hat_cps");
+    pub const OMEGA_HAT_Q16: Reg = reg("omega_hat_q16");
     /// Published at the medium step: a row carries it up to a tick old.
     pub const VBUS_COUNTS: Reg = reg("vbus_counts");
 
@@ -81,7 +81,7 @@ pub mod telemetry {
         VDIFF_COUNTS,
         TICK_FLAGS,
         THETA_HAT_Q16,
-        OMEGA_HAT_CPS,
+        OMEGA_HAT_Q16,
         VBUS_COUNTS,
     ];
 }
@@ -104,7 +104,7 @@ pub enum Layout {
     /// pos, duty_ticks, current_trough, i_tick_counts, vdiff_counts: the
     /// holds.
     Reading,
-    /// theta_hat_q16, omega_hat_cps, i_tick_counts, vdiff_counts: the
+    /// theta_hat_q16, omega_hat_q16, i_tick_counts, vdiff_counts: the
     /// closed-loop steps.
     Loop,
 }
@@ -124,7 +124,7 @@ impl Layout {
                 Chunks::two(span(t::POS, t::POS), span(t::DUTY_TICKS, t::VDIFF_COUNTS))
             }
             Layout::Loop => Chunks::two(
-                span(t::THETA_HAT_Q16, t::OMEGA_HAT_CPS),
+                span(t::THETA_HAT_Q16, t::OMEGA_HAT_Q16),
                 span(t::I_TICK_COUNTS, t::VDIFF_COUNTS),
             ),
         }
@@ -142,7 +142,7 @@ impl Layout {
     /// The fields a row carries past the CSV's fixed columns.
     const fn extra(self) -> &'static [Reg] {
         match self {
-            Layout::Loop => &[t::THETA_HAT_Q16, t::OMEGA_HAT_CPS],
+            Layout::Loop => &[t::THETA_HAT_Q16, t::OMEGA_HAT_Q16],
             _ => &[],
         }
     }
@@ -222,7 +222,7 @@ pub struct TelFrame {
     pub ntc_raw: Option<u16>,
     pub vref_raw: Option<u16>,
     pub theta_hat_q16: Option<i32>,
-    pub omega_hat_cps: Option<i32>,
+    pub omega_hat_q16: Option<i32>,
     pub row: RowBytes,
 }
 
@@ -293,7 +293,7 @@ pub fn decode_row(chunks: &Chunks, i_window_min_ticks: u16, row: &[u8], tick: u6
         ntc_raw: take(t::NTC_RAW),
         vref_raw: take(t::VREF_RAW),
         theta_hat_q16: word(t::THETA_HAT_Q16),
-        omega_hat_cps: word(t::OMEGA_HAT_CPS),
+        omega_hat_q16: word(t::OMEGA_HAT_Q16),
         row: RowBytes::new(row),
     }
 }
@@ -356,7 +356,7 @@ pub fn csv_rows(out: &mut String, layout: Layout, seg: u32, cmd_duty_q15: i16, r
             out.push(',');
             let v = match r.addr {
                 a if a == t::THETA_HAT_Q16.addr => f.theta_hat_q16,
-                _ => f.omega_hat_cps,
+                _ => f.omega_hat_q16,
             };
             if let Some(v) = v {
                 let _ = write!(out, "{v}");
@@ -459,7 +459,7 @@ mod tests {
                 "i_tick_counts",
                 "vdiff_counts",
                 "theta_hat_q16",
-                "omega_hat_cps"
+                "omega_hat_q16"
             ]
         );
     }
@@ -484,13 +484,13 @@ mod tests {
         row.extend(40i16.to_le_bytes());
         let f = decode_row(&chunks, 64, &row, 9);
         assert_eq!(
-            (f.theta_hat_q16, f.omega_hat_cps, f.current, f.vdiff),
+            (f.theta_hat_q16, f.omega_hat_q16, f.current, f.vdiff),
             (Some(-(5 << 16)), Some(742), Some(-3), Some(40))
         );
         assert_eq!(
             csv(Layout::Loop, 2, 0, &[f]),
             format!(
-                "{CSV_HEADER},theta_hat_q16,omega_hat_cps\n2,0,0,9,0,,-3,,,40,,,,,,,,,-327680,742\n"
+                "{CSV_HEADER},theta_hat_q16,omega_hat_q16\n2,0,0,9,0,,-3,,,40,,,,,,,,,-327680,742\n"
             )
         );
     }

@@ -129,7 +129,7 @@ fn reading(e: &Value, run: &str) -> Reading {
         g_window_q016: w(s, "g_window_q016"),
         i_kp_q88: w(c, "i_kp_q88"),
         i_ki_q412: w(c, "i_ki_q412"),
-        ke_vpc_q: w(c, "ke_vpc_q"),
+        ke_vpc_q412: w(c, "ke_vpc_q"),
         r_hat_q12: w(s, "r_hat_q12"),
         j_ff_q88: n(c, "j_ff_q88"),
         fric_fc_counts: n(s, "fric_fc_counts"),
