@@ -8,13 +8,13 @@ use bench::osc::{build_profile_config, build_read, build_read_profile};
 use bench::run::{Stats, measure};
 use clap::Parser;
 use osc_protocol::wire::ResultCode;
-use osc_servo_core::regions::telemetry::addr::refs::ENC_A;
+use osc_servo_core::regions::telemetry::addr::refs::VREF_RAW;
 use osc_servo_core::regions::telemetry::addr::tick::{POS, VBUS_RAW, VMOTOR_A};
 
 /// pos+vbus_raw(4) at 2 mod 4 + vbus_raw+ntc_raw(4) word-aligned +
-/// vmotor_a(2) + enc_a(2): the scatter `tests/hardware/profile.rs` gates the
-/// turnaround on.
-const SCATTER: [(u16, u8); 4] = [(POS, 4), (VBUS_RAW, 4), (VMOTOR_A, 2), (ENC_A, 2)];
+/// vmotor_a(2) + vref_raw(2), word-aligned: the scatter
+/// `tests/hardware/profile.rs` gates the turnaround on.
+const SCATTER: [(u16, u8); 4] = [(POS, 4), (VBUS_RAW, 4), (VMOTOR_A, 2), (VREF_RAW, 2)];
 
 fn default_spans() -> Vec<String> {
     SCATTER

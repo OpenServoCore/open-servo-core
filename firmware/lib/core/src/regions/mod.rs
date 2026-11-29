@@ -5,15 +5,17 @@
 //! non-writable bytes fail with `AccessError`; addresses past the map end
 //! fail with `DataRange`.
 //!
-//!   CONFIG    0x000..0x080  (128 B) - persistent via MGMT SAVE
-//!   CALIB     0x080..0x180  (256 B) - persistent via MGMT SAVE, own image
-//!   CONTROL   0x180..0x200  (128 B) - RW volatile
-//!   TELEMETRY 0x200..0x280  (128 B) - RO from host
-//!   PROFILE   0x280..0x2C0  ( 64 B) - read-profile span words (sec 5.2)
-//!   BURST     0x2C0..0x3C0  (256 B) - RO paged shunt-capture readback
-//!   TELEMETRY-EXT 0x3C0..0x400 (64 B) - RO from host: health, the taps'
-//!                                       floor, the winding estimate, the
-//!                                       velocity reference
+//!   IDENTITY  0x000..0x010  ( 16 B) - RO, stamped at boot, never saved
+//!   TELEMETRY 0x010..0x0D0  (192 B) - RO from host but the clearable counters
+//!   CONTROL   0x0D0..0x150  (128 B) - RW volatile
+//!   CONFIG    0x150..0x1C0  (112 B) - persistent via MGMT SAVE
+//!   CALIB     0x1C0..0x2C0  (256 B) - persistent via MGMT SAVE, own image
+//!   PROFILE   0x2C0..0x300  ( 64 B) - read-profile span words (sec 5.2),
+//!                                     saved with CONFIG
+//!   BURST     0x300..0x400  (256 B) - RO paged shunt-capture readback
+//!
+//! Everything a SAVE keeps is one run, `CONFIG_BASE_ADDR..BURST_BASE_ADDR`;
+//! everything in front of it is live.
 //!
 //! Owners go through `RegionStorage::with`/`with_mut` on the storage cell.
 //! Cross-domain readers that must avoid forming `&T` (aliasing-sensitive
@@ -24,14 +26,15 @@ pub mod calib;
 pub mod config;
 pub mod control;
 pub(crate) mod hooks;
+pub mod identity;
 pub mod profile;
 pub mod telemetry;
-pub mod telemetry_ext;
 
 pub use burst::{BurstRegs, BurstWindow};
 pub use calib::{
-    CalibBoard, CalibGear, CalibKinematics, CalibMotor, CalibMotorExt, CalibPot, CalibRegs,
-    CalibSense, CalibSenseExt, CalibThermal, Characterization, NtcSite,
+    CalibBoard, CalibCharacterization, CalibCurrentSense, CalibGear, CalibKinematics, CalibMotor,
+    CalibNtc, CalibPot, CalibRegs, CalibSense, CalibSenseExt, CalibSupply, CalibThermal,
+    CalibTiming, CalibVoltageSense, Characterization, NtcSite,
 };
 pub use config::{
     BaudRate, ConfigCommon, ConfigFaultCfg, ConfigFusion, ConfigLimits, ConfigLoopCurrent,
@@ -39,43 +42,55 @@ pub use config::{
     ConfigThermal, StallResponse,
 };
 pub use control::{ControlBurst, ControlLifecycle, ControlRegs, Mode};
+pub use identity::{IdentityCommon, IdentityRegs};
 pub use profile::{PROFILE_SLOTS, ProfileRegs, ProfileSlots, SPANS_PER_SLOT};
 pub use telemetry::{
-    TelemetryCommon, TelemetryEstimates, TelemetryMode, TelemetryRefs, TelemetryRegs, TelemetryTick,
+    TelemetryCommon, TelemetryEstimates, TelemetryHealth, TelemetryRefs, TelemetryRegs,
+    TelemetryState, TelemetryTick,
 };
-pub use telemetry_ext::TelemetryExtRegs;
 
 use crate::regions::config::{ConfigDefaults, ProtectionSeed};
 use control_table::{RegionStorage, Table};
 use osc_protocol::table;
 
-pub const CONFIG_REGION_SIZE: u16 = 128;
-pub const CALIB_REGION_SIZE: u16 = 256;
+pub const IDENTITY_REGION_SIZE: u16 = 16;
+pub const TELEMETRY_REGION_SIZE: u16 = 192;
 pub const CONTROL_REGION_SIZE: u16 = 128;
-pub const TELEMETRY_REGION_SIZE: u16 = 128;
+pub const CONFIG_REGION_SIZE: u16 = 112;
+pub const CALIB_REGION_SIZE: u16 = 256;
 pub const PROFILE_REGION_SIZE: u16 = 64;
 pub const BURST_REGION_SIZE: u16 = 256;
-pub const TELEMETRY_EXT_REGION_SIZE: u16 = 64;
 
-pub const CONFIG_BASE_ADDR: u16 = 0x000;
-pub const CALIB_BASE_ADDR: u16 = 0x080;
-pub const CONTROL_BASE_ADDR: u16 = 0x180;
-pub const TELEMETRY_BASE_ADDR: u16 = 0x200;
-pub const PROFILE_BASE_ADDR: u16 = 0x280;
-pub const BURST_BASE_ADDR: u16 = 0x2C0;
-pub const TELEMETRY_EXT_BASE_ADDR: u16 = 0x3C0;
+pub const IDENTITY_BASE_ADDR: u16 = 0x000;
+pub const TELEMETRY_BASE_ADDR: u16 = 0x010;
+pub const CONTROL_BASE_ADDR: u16 = 0x0D0;
+pub const CONFIG_BASE_ADDR: u16 = 0x150;
+pub const CALIB_BASE_ADDR: u16 = 0x1C0;
+pub const PROFILE_BASE_ADDR: u16 = 0x2C0;
+pub const BURST_BASE_ADDR: u16 = 0x300;
+
+/// The saved run: CONFIG, CALIB and PROFILE, adjacent in that order.
+pub const SAVED_START: u16 = CONFIG_BASE_ADDR;
+/// Exclusive end of the saved run.
+pub const SAVED_END: u16 = PROFILE_BASE_ADDR + PROFILE_REGION_SIZE;
+
+const _: () = assert!(
+    CALIB_BASE_ADDR == CONFIG_BASE_ADDR + CONFIG_REGION_SIZE
+        && PROFILE_BASE_ADDR == CALIB_BASE_ADDR + CALIB_REGION_SIZE,
+    "the saved regions are adjacent: CONFIG, CALIB, PROFILE"
+);
 
 #[repr(C)]
 #[derive(Table)]
 #[ct_table(size = 1024, hooks = crate::regions::hooks::ControlTableHookEvents)]
 pub struct ControlTable {
+    pub identity: IdentityRegs,
+    pub telemetry: TelemetryRegs,
+    pub control: ControlRegs,
     pub config: ConfigRegs,
     pub calib: CalibRegs,
-    pub control: ControlRegs,
-    pub telemetry: TelemetryRegs,
     pub profile: ProfileRegs,
     pub burst: BurstRegs,
-    pub telemetry_ext: TelemetryExtRegs,
 }
 
 impl ControlTableCell {
@@ -118,7 +133,7 @@ impl ControlTableCell {
             cfg.limits.collision_trip_counts = config::STALL_TAU_TRIP_OFF;
             cfg.limits.oc_trip_counts = p.oc_trip_counts;
             cfg.limits.oc_trip_ticks = p.oc_trip_ticks;
-            cfg.limits.thermal_tau_s = p.thermal_tau_s;
+            cfg.thermal.thermal_tau_s = p.thermal_tau_s;
             cfg.thermal.cutoff_cc = p.cutoff_cc;
             cfg.fault_cfg.pos_error_counts = config::DEFAULT_POS_ERROR_COUNTS;
             cfg.fault_cfg.pos_error_time_ticks = config::DEFAULT_POS_ERROR_TIME_TICKS;
@@ -135,7 +150,7 @@ impl ControlTableCell {
     pub fn seed_identity(&self, model: u16, hw_rev: u8) {
         // SAFETY: install-time, pre-IRQ, sole writer.
         self.with_mut(|t| {
-            let common = &mut t.config.common;
+            let common = &mut t.identity.common;
             common.model_number = model;
             common.hardware_revision = hw_rev;
             common.firmware_version = crate::FIRMWARE_VERSION;
@@ -150,33 +165,59 @@ impl ControlTableCell {
     }
 
     /// Stamp the RO sense primitives the host converts raw counts with
-    /// (protocol sec 5.5) -- board facts, not host-writable state.
-    /// Caller must be sole writer (install-time, pre-IRQ).
+    /// (protocol sec 5.5), each into its CALIB block - board facts, not
+    /// host-writable state. Caller must be sole writer (install-time,
+    /// pre-IRQ).
     pub fn seed_calib_sense(&self, sense: &CalibSense, ext: &CalibSenseExt, pwm_period_ticks: u16) {
         // SAFETY: install-time, pre-IRQ, sole writer.
         self.with_mut(|t| {
-            t.calib.sense = *sense;
-            t.calib.sense_ext = *ext;
-            t.calib.pwm.pwm_period_ticks = pwm_period_ticks;
+            let c = &mut t.calib;
+            c.ntc.ntc_pullup_ohm = ext.ntc_pullup_ohm;
+            c.ntc.ntc_r25_ohm = ext.ntc_r25_ohm;
+            c.ntc.ntc_beta = ext.ntc_beta;
+            c.supply.vdd_mv = sense.vdd_mv;
+            c.supply.rail_drop_mv = ext.rail_drop_mv;
+            c.current_sense.shunt_r_mohm = sense.shunt_r_mohm;
+            c.current_sense.shunt_gain_milli = sense.shunt_gain_milli;
+            let v = &mut c.voltage_sense;
+            v.vbus_div_top_ohm = ext.vbus_div_top_ohm;
+            v.vbus_div_bot_ohm = ext.vbus_div_bot_ohm;
+            v.vmotor_div_top_ohm = sense.vmotor_div_top_ohm;
+            v.vmotor_div_bot_ohm = sense.vmotor_div_bot_ohm;
+            v.vmotor_bias_top_ohm = ext.vmotor_bias_top_ohm;
+            v.vmotor_bias_bot_ohm = ext.vmotor_bias_bot_ohm;
+            v.vmotor_bias_nom_counts = ext.vmotor_bias_nom_counts;
+            let tm = &mut c.timing;
+            tm.tick_hz = sense.tick_hz;
+            tm.pwm_period_ticks = pwm_period_ticks;
+            tm.i_window_min_ticks = sense.i_window_min_ticks;
+            tm.v_window_min_ticks = sense.v_window_min_ticks;
         });
     }
 
-    /// Stamp the RO board facts block (protocol sec 5.5). Caller must be
-    /// sole writer (install-time, pre-IRQ), after the calib overlay.
+    /// Stamp the RO board facts (protocol sec 5.5), each into its CALIB
+    /// block. Caller must be sole writer (install-time, pre-IRQ), after the
+    /// calib overlay.
     #[inline(never)]
     pub fn seed_calib_board(&self, board: &CalibBoard, ntc_site: NtcSite) {
         // SAFETY: install-time, pre-IRQ, sole writer.
         self.with_mut(|t| {
-            t.calib.ntc_site.ntc_site = ntc_site as u8;
-            let dst = core::ptr::from_mut(&mut t.calib.board).cast::<u16>();
-            let src = core::ptr::from_ref(board).cast::<u16>();
+            let c = &mut t.calib;
+            c.ntc_site.ntc_site = ntc_site as u8;
+            c.supply.rail_source_mohm = board.rail_source_mohm;
+            c.current_sense.oc_trip_ma = board.oc_trip_ma;
+            c.current_sense.oc_trip_us = board.oc_trip_us;
+            c.timing.bridge_min_ticks = board.bridge_min_ticks;
+            let dst = core::ptr::from_mut(&mut c.characterization).cast::<u16>();
+            let src = core::ptr::from_ref(&board.characterization).cast::<u16>();
             // The opaque count keeps the copy a loop (unrolled, it is a
             // load and a store per word); the volatile store keeps it from
             // becoming the memcpy a struct assignment lowers to, which the
             // no-mem gate refuses outside bringup.
-            let words = core::hint::black_box(core::mem::size_of::<CalibBoard>() / 2);
+            let words = core::hint::black_box(core::mem::size_of::<CalibCharacterization>() / 2);
             for i in 0..words {
-                // SAFETY: CalibBoard is repr(C) halfwords; `i` is inside both.
+                // SAFETY: CalibCharacterization is repr(C) halfwords; `i` is
+                // inside both.
                 unsafe { dst.add(i).write_volatile(src.add(i).read()) };
             }
         });
@@ -217,6 +258,7 @@ mod within_tests;
 mod tests {
     use super::ControlTable;
     use super::config::addr as config_addr;
+    use super::identity::addr as identity_addr;
     use super::table;
     use super::telemetry::addr as telemetry_addr;
     use control_table::RegionStorage;
@@ -227,53 +269,62 @@ mod tests {
         let table = crate::ControlTableCell::new();
         table.seed_identity(0x0101, 3);
         table.with(|t| {
-            assert_eq!(t.config.common.model_number, 0x0101);
-            assert_eq!(t.config.common.hardware_revision, 3);
-            assert_eq!(t.config.common.firmware_version, crate::FIRMWARE_VERSION);
-            assert_ne!(t.config.common.capability_flags & table::CAP_TEL_ROWS, 0);
+            assert_eq!(t.identity.common.model_number, 0x0101);
+            assert_eq!(t.identity.common.hardware_revision, 3);
+            assert_eq!(t.identity.common.firmware_version, crate::FIRMWARE_VERSION);
+            assert_ne!(t.identity.common.capability_flags & table::CAP_TEL_ROWS, 0);
             assert_eq!(
-                t.config.common.capability_flags & table::CAP_EXPERIMENT != 0,
+                t.identity.common.capability_flags & table::CAP_EXPERIMENT != 0,
                 cfg!(feature = "experiment")
             );
-            assert_eq!(t.config.common.tel_row_bytes_max, 12);
-            assert_eq!(t.config.common.tel_chunks_max, 2);
+            assert_eq!(t.identity.common.tel_row_bytes_max, 12);
+            assert_eq!(t.identity.common.tel_chunks_max, 2);
         });
     }
 
-    /// Pins the struct layout to the protocol sec 5.4 common register block:
-    /// every generated field address equals its protocol const, and the
-    /// model-specific space begins exactly at each block's end.
+    /// Pins the struct layout to the protocol sec 5.4 common register
+    /// blocks: identity at the table's front, status at TELEMETRY's front,
+    /// the bus settings at CONFIG's front. Every generated field address
+    /// equals its protocol const, and each block starts and ends where the
+    /// protocol says.
     #[test]
     fn common_register_block_offsets_match_the_protocol() {
-        assert_eq!(config_addr::common::MODEL_NUMBER, table::MODEL_NUMBER);
+        // protocol sec 5.4: three blocks, each at its region's front
+        assert_eq!((table::IDENTITY_START, table::IDENTITY_END), (0x000, 0x010));
         assert_eq!(
-            config_addr::common::FIRMWARE_VERSION,
+            (table::TELEMETRY_COMMON_START, table::TELEMETRY_COMMON_END),
+            (0x010, 0x030)
+        );
+        assert_eq!(
+            (table::CONFIG_COMMON_START, table::CONFIG_COMMON_END),
+            (0x150, 0x160)
+        );
+        assert_eq!((table::PROFILE_START, table::PROFILE_END), (0x2C0, 0x300));
+        assert_eq!(super::IDENTITY_BASE_ADDR, table::IDENTITY_START);
+        assert_eq!(
+            super::IDENTITY_BASE_ADDR + super::IDENTITY_REGION_SIZE,
+            table::IDENTITY_END
+        );
+        assert_eq!(identity_addr::common::MODEL_NUMBER, table::MODEL_NUMBER);
+        assert_eq!(
+            identity_addr::common::FIRMWARE_VERSION,
             table::FIRMWARE_VERSION
         );
         assert_eq!(
-            config_addr::common::HARDWARE_REVISION,
+            identity_addr::common::HARDWARE_REVISION,
             table::HARDWARE_REVISION
         );
         assert_eq!(
-            config_addr::common::CAPABILITY_FLAGS,
+            identity_addr::common::CAPABILITY_FLAGS,
             table::CAPABILITY_FLAGS
         );
         assert_eq!(
-            config_addr::common::TEL_ROW_BYTES_MAX,
+            identity_addr::common::TEL_ROW_BYTES_MAX,
             table::TEL_ROW_BYTES_MAX
         );
-        assert_eq!(config_addr::common::TEL_CHUNKS_MAX, table::TEL_CHUNKS_MAX);
-        assert_eq!(config_addr::common::ID, table::ID);
-        assert_eq!(config_addr::common::BAUD_RATE_IDX, table::BAUD_RATE_IDX);
-        assert_eq!(
-            config_addr::common::RESPONSE_DEADLINE_US,
-            table::RESPONSE_DEADLINE_US
-        );
-        assert_eq!(
-            config_addr::pos_phys::POS_MIN_PHYS_COUNTS,
-            table::CONFIG_COMMON_END
-        );
+        assert_eq!(identity_addr::common::TEL_CHUNKS_MAX, table::TEL_CHUNKS_MAX);
 
+        assert_eq!(super::TELEMETRY_BASE_ADDR, table::TELEMETRY_COMMON_START);
         assert_eq!(telemetry_addr::common::FAULT_FLAGS, table::FAULT_FLAGS);
         assert_eq!(telemetry_addr::common::STATUS_FLAGS, table::STATUS_FLAGS);
         assert_eq!(telemetry_addr::common::TRIM_STEPS, table::TRIM_STEPS);
@@ -286,8 +337,20 @@ mod tests {
             table::FRAMING_DROP_COUNT
         );
         assert_eq!(
-            telemetry_addr::mode::MODE_ACTIVE,
+            telemetry_addr::state::MODE_ACTIVE,
             table::TELEMETRY_COMMON_END
+        );
+
+        assert_eq!(super::CONFIG_BASE_ADDR, table::CONFIG_COMMON_START);
+        assert_eq!(config_addr::common::ID, table::ID);
+        assert_eq!(config_addr::common::BAUD_RATE_IDX, table::BAUD_RATE_IDX);
+        assert_eq!(
+            config_addr::common::RESPONSE_DEADLINE_US,
+            table::RESPONSE_DEADLINE_US
+        );
+        assert_eq!(
+            config_addr::pos_phys::POS_MIN_PHYS_COUNTS,
+            table::CONFIG_COMMON_END
         );
     }
 
@@ -401,93 +464,255 @@ mod tests {
         );
     }
 
-    /// Pins the CALIB layout: the kernel's blocks at the region front, then
-    /// the rest of the host-written blocks contiguous through the
-    /// kinematics, the RO board facts right behind them, then the gear
-    /// class.
-    #[test]
-    fn calib_layout_keeps_the_host_written_blocks_contiguous() {
-        use super::calib::addr::{
-            gear, kinematics, motor, motor_ext, pot, pwm, sense, sense_ext, thermal,
-        };
-        assert_eq!(motor::R_Q12, super::CALIB_BASE_ADDR);
-        assert_eq!(motor::KE_VPC_Q412, 0x08A);
-        assert_eq!(motor::R_BRUSH_Q12, 0x08C);
-        assert_eq!(motor::BRUSH_CPS, 0x08E);
-        assert_eq!(motor::G_WINDOW_Q016, 0x090);
-        assert_eq!(thermal::TH_RISE_Q016, 0x094);
-        assert_eq!(thermal::NTC_K2_Q24, 0x09E);
-        assert_eq!(motor_ext::KE_UVS_PER_RAD, 0x0A0);
-        assert_eq!(pot::RAW_MIN, 0x0A4);
-        assert_eq!(kinematics::GEAR_RATIO_CENTI, 0x0AC);
-        assert_eq!(sense::SHUNT_R_MOHM, 0x0AE);
-        assert_eq!(sense_ext::RAIL_DROP_MV, 0x0CA);
-        assert_eq!(sense_ext::VMOTOR_BIAS_TOP_OHM, 0x0CC);
-        assert_eq!(sense_ext::VMOTOR_BIAS_BOT_OHM, 0x0CE);
-        assert_eq!(pwm::PWM_PERIOD_TICKS, 0x0D0);
-        assert_eq!(gear::GEAR_CLASS, 0x0D2);
-        let f = ControlTable::FIELDS;
-        let rw = |lo: u16, hi: u16| {
-            f.iter()
-                .filter(|d| d.addr >= lo && d.addr < hi)
-                .all(|d| d.writable)
-        };
-        assert!(rw(motor::R_Q12, kinematics::GEAR_RATIO_CENTI + 2));
-        assert!(!rw(sense::SHUNT_R_MOHM, pwm::PWM_PERIOD_TICKS + 2));
-        assert!(rw(gear::GEAR_CLASS, gear::GEAR_CLASS + 1));
+    fn at(name: &str) -> u16 {
+        ControlTable::FIELDS
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("no field {name}"))
+            .addr
     }
 
-    /// The ADC wide-code map takes the reserved bytes right behind the gear
-    /// class, one byte per slot, host-written; the board facts follow it,
-    /// read-only, and the rest of the tail from 0x12E stays reserved, so the
-    /// region keeps its size.
+    /// The first field of each group in `region`, in the outline's order,
+    /// and nothing of the region in front of the first.
+    fn groups(base: u16, size: u16, starts: &[(&str, u16)]) {
+        assert!(starts[0].1 >= base);
+        for (name, addr) in starts {
+            assert_eq!(at(name), *addr, "{name}");
+            assert!((base..base + size).contains(addr), "{name}");
+        }
+        for w in starts.windows(2) {
+            assert!(w[0].1 < w[1].1, "{} before {}", w[0].0, w[1].0);
+        }
+    }
+
+    /// The regions in the order a user meets a servo: who it is, what it is
+    /// doing, what it is told, how it is set up, what it learned; then the
+    /// two tools. Each starts on 16 B and the seven tile the table.
     #[test]
-    fn calib_adc_appends_after_gear() {
-        use super::calib::addr::{adc, board, gear, ntc_site};
-        use super::calib::{CalibBoard, SETTLE_WORDS};
-        use crate::adc::ADC_WIDE_SLOTS;
-        assert_eq!(gear::GEAR_CLASS, 0x0D2);
-        assert_eq!(adc::ADC_WIDE_MID_Q4, 0x0D3);
+    fn the_regions_read_in_the_users_order() {
+        use super::*;
+        let regions = [
+            (IDENTITY_BASE_ADDR, IDENTITY_REGION_SIZE, 0x000, 16),
+            (TELEMETRY_BASE_ADDR, TELEMETRY_REGION_SIZE, 0x010, 192),
+            (CONTROL_BASE_ADDR, CONTROL_REGION_SIZE, 0x0D0, 128),
+            (CONFIG_BASE_ADDR, CONFIG_REGION_SIZE, 0x150, 112),
+            (CALIB_BASE_ADDR, CALIB_REGION_SIZE, 0x1C0, 256),
+            (PROFILE_BASE_ADDR, PROFILE_REGION_SIZE, 0x2C0, 64),
+            (BURST_BASE_ADDR, BURST_REGION_SIZE, 0x300, 256),
+        ];
+        let mut end = 0;
+        for (base, size, want_base, want_size) in regions {
+            assert_eq!((base, size), (want_base, want_size));
+            assert_eq!(base, end, "regions are adjacent");
+            assert!(base.is_multiple_of(16));
+            end = base + size;
+        }
+        assert_eq!(end as usize, core::mem::size_of::<ControlTable>());
+    }
+
+    /// TELEMETRY is one region behind the status block: state, estimates,
+    /// the tick block, references, chip health, the bench readback. The
+    /// tick block keeps the ADC's two scans at its front, so `pos` sits
+    /// 18 B in and the common rows are each at most two chunks of 12 B.
+    #[test]
+    fn telemetry_is_one_region() {
+        use super::telemetry::addr::tick;
+        groups(
+            super::TELEMETRY_BASE_ADDR,
+            super::TELEMETRY_REGION_SIZE,
+            &[
+                ("fault_flags", 0x010),
+                ("mode_active", 0x030),
+                ("theta_hat_q16", 0x034),
+                ("pos", 0x05E),
+                ("current_bias_counts", 0x07C),
+                ("tick_load_mean_q15", 0x086),
+                ("bench_omega_ref_q16", 0x094),
+            ],
+        );
+        assert_eq!(super::telemetry::addr::tick::POS, tick::POS);
+        assert_eq!(
+            offset_of_tick_pos(),
+            18,
+            "the scans land ahead of pos at the tick block's front"
+        );
+        assert_eq!(tick::SAMPLE_TICK, 0x078);
+        assert_eq!(
+            [at("t_ntc_cc"), at("therm_flags"), at("omega_hat_src")],
+            [0x044, 0x046, 0x047]
+        );
+        assert_eq!(
+            [at("write_late_count"), at("tel_drop_count")],
+            [0x08C, 0x08E]
+        );
+        assert_eq!(
+            core::mem::size_of::<super::TelemetryRegs>(),
+            super::TELEMETRY_REGION_SIZE as usize
+        );
         let f = ControlTable::FIELDS;
-        let w = f.iter().find(|d| d.name == "adc_wide_mid_q4").unwrap();
-        assert_eq!(w.addr, 0x0D3);
-        assert_eq!(w.width, ADC_WIDE_SLOTS as u16);
-        assert_eq!(w.kind, FieldKind::Bytes);
-        assert!(w.writable);
-        assert_eq!(ntc_site::NTC_SITE, 0x0E3);
+        let by = |n: &str| f.iter().find(|d| d.name == n).unwrap();
+        for name in [
+            "crc_fail_count",
+            "framing_drop_count",
+            "tick_over_count",
+            "tick_lost_count",
+            "tel_drop_count",
+            "write_late_count",
+        ] {
+            assert!(by(name).writable, "{name} is host-clearable");
+        }
+        let lo = super::TELEMETRY_BASE_ADDR;
+        let hi = lo + super::TELEMETRY_REGION_SIZE;
+        for d in f.iter().filter(|d| (lo..hi).contains(&d.addr)) {
+            if !d.name.ends_with("_count") {
+                assert!(!d.writable, "{} must stay RO", d.name);
+            }
+        }
+    }
+
+    fn offset_of_tick_pos() -> u16 {
+        super::telemetry::addr::tick::POS
+            - core::mem::offset_of!(ControlTable, telemetry.tick) as u16
+    }
+
+    /// CONTROL: the drive commands (the kernel's 20 B copy), the position
+    /// table window, the TEL arm, the burst arm, the bench block.
+    #[test]
+    fn control_reads_in_the_outlines_order() {
+        groups(
+            super::CONTROL_BASE_ADDR,
+            super::CONTROL_REGION_SIZE,
+            &[
+                ("torque_enable", 0x0D0),
+                ("pos_lut_page", 0x0E4),
+                ("tel_chunk0_addr", 0x128),
+                ("burst_duty_q15", 0x132),
+                ("bench_lamp_ticks", 0x138),
+            ],
+        );
         assert_eq!(
             [
-                board::BRIDGE_MIN_TICKS,
-                board::I_SETTLE_START_TICKS,
-                board::I_SETTLE_Q15,
-                board::OC_TRIP_MA,
-                board::OC_TRIP_US,
-                board::RAIL_SOURCE_MOHM,
-                board::WINDOW_SCALE_Q15,
-                board::TERMINAL_OFFSET_Q4,
-                board::BRAKE_LOOP_MOHM,
-                board::CREST_SAMPLE_TICKS,
-                board::SHUNT_ON_LAG_Q4,
-                board::TAP_ON_LAG_Q4,
-                board::OFF_LAG_Q4,
-                board::SHUNT_SETTLE_Q4,
+                at("mode"),
+                at("stall_permit"),
+                at("goal_duty"),
+                at("goal_current"),
+                at("goal_velocity"),
+                at("goal_position"),
+                at("bus_deadman_ticks"),
             ],
-            [
-                0x0E4, 0x0E6, 0x0E8, 0x118, 0x11A, 0x11C, 0x11E, 0x120, 0x122, 0x124, 0x126, 0x128,
-                0x12A, 0x12C,
-            ]
+            [0x0D1, 0x0D2, 0x0D4, 0x0D6, 0x0D8, 0x0DC, 0x0E0]
         );
+        assert_eq!(core::mem::size_of::<super::ControlLifecycle>(), 20);
+        assert_eq!(
+            [at("pos_lut_points"), at("pos_lut_state"), at("tel_count")],
+            [0x0E6, 0x126, 0x130]
+        );
+        assert_eq!(at("bench_inject_half_periods"), 0x13C);
+        assert_eq!(
+            core::mem::size_of::<super::ControlRegs>(),
+            super::CONTROL_REGION_SIZE as usize
+        );
+        let f = ControlTable::FIELDS;
+        let by = |n: &str| f.iter().find(|d| d.name == n).unwrap();
+        assert!(!by("pos_lut_state").writable);
+        assert_eq!(by("pos_lut_points").kind, FieldKind::Bytes);
+    }
+
+    /// CONFIG: the bus settings, then the settings in the outline's order:
+    /// travel, drive, protection, motion, tuning. The soft pair sits on a
+    /// multiple of 8 (`off_pair`).
+    #[test]
+    fn config_reads_in_the_outlines_order() {
+        groups(
+            super::CONFIG_BASE_ADDR,
+            super::CONFIG_REGION_SIZE,
+            &[
+                ("id", 0x150),
+                ("pos_min_phys_counts", 0x160),
+                ("drive_polarity", 0x170),
+                ("current_limit_counts", 0x172),
+                ("stall_response", 0x177),
+                ("rail_fold_q8", 0x184),
+                ("pos_error_counts", 0x186),
+                ("sensor_delta_max", 0x18C),
+                ("cutoff_cc", 0x190),
+                ("speed_ceiling_cps", 0x196),
+                ("p_kp_q88", 0x19E),
+                ("v_kp_q88", 0x1A0),
+                ("i_kp_q88", 0x1A8),
+                ("l1_q016", 0x1B0),
+            ],
+        );
+        assert_eq!(at("pos_min_soft_counts"), 0x168);
+        assert_eq!(at("pot_fast_counts_per_a"), 0x1B8);
+        assert_eq!(
+            core::mem::size_of::<super::ConfigRegs>(),
+            super::CONFIG_REGION_SIZE as usize
+        );
+        let f = ControlTable::FIELDS;
+        for name in ["pot_steady_counts_per_a", "pot_fast_counts_per_a"] {
+            let d = f.iter().find(|d| d.name == name).unwrap();
+            assert!(d.writable, "{name}");
+            assert_eq!(
+                (d.min, d.max),
+                (None, Some(super::config::POT_COUNTS_PER_A_MAX as i32)),
+                "{name}"
+            );
+        }
+    }
+
+    /// CALIB: the motor, the thermal model, the position sensor, the gear,
+    /// the ADC, then the read-only board facts by subject. The kernel's
+    /// span ends on a word at the thermal model's end.
+    #[test]
+    fn calib_reads_in_the_outlines_order() {
+        use super::calib::{CalibCharacterization, SETTLE_WORDS};
+        groups(
+            super::CALIB_BASE_ADDR,
+            super::CALIB_REGION_SIZE,
+            &[
+                ("r_q12", 0x1C0),
+                ("th_rise_q016", 0x1D8),
+                ("raw_min", 0x1E4),
+                ("gear_ratio_centi", 0x1EC),
+                ("adc_wide_mid_q4", 0x1EF),
+                ("ntc_site", 0x1FF),
+                ("vdd_mv", 0x206),
+                ("shunt_r_mohm", 0x20C),
+                ("vbus_div_top_ohm", 0x214),
+                ("tick_hz", 0x222),
+                ("i_settle_start_ticks", 0x22C),
+            ],
+        );
+        assert_eq!(
+            [
+                at("ke_uvs_per_rad"),
+                at("ke_vpc_q412"),
+                at("recip_ke_q610"),
+                at("fric_breakaway_counts"),
+                at("g_window_q016"),
+            ],
+            [0x1C2, 0x1C4, 0x1C6, 0x1CE, 0x1D4]
+        );
+        assert_eq!(crate::kernel::SPAN_END, 0x1E4);
+        let f = ControlTable::FIELDS;
+        let d = f.iter().find(|d| d.name == "adc_wide_mid_q4").unwrap();
+        assert_eq!(d.width, crate::adc::ADC_WIDE_SLOTS as u16);
+        assert!(d.writable);
         let s = f.iter().find(|d| d.name == "i_settle_q15").unwrap();
         assert_eq!(s.width, 2 * SETTLE_WORDS as u16);
-        assert_eq!(s.kind, FieldKind::Bytes);
-        let tail = 0x12E;
-        assert_eq!(
-            board::BRIDGE_MIN_TICKS + core::mem::size_of::<CalibBoard>() as u16,
-            tail
+        let tail = 0x22C + core::mem::size_of::<CalibCharacterization>() as u16;
+        assert_eq!(tail, 0x26E);
+        let rw_end = at("ntc_site");
+        assert!(
+            f.iter()
+                .filter(|d| (super::CALIB_BASE_ADDR..rw_end).contains(&d.addr))
+                .all(|d| d.writable),
+            "what identification learned is host-written"
         );
         assert!(
             f.iter()
-                .filter(|d| (ntc_site::NTC_SITE..tail).contains(&d.addr))
+                .filter(|d| (rw_end..tail).contains(&d.addr))
                 .all(|d| !d.writable),
             "every board fact is read-only"
         );
@@ -499,216 +724,73 @@ mod tests {
         );
     }
 
-    /// The position reading's current terms close the fusion block, ahead
-    /// of the fault thresholds, which run to the region's end; both export
-    /// their bound, as tuning parameters.
+    /// Pins the BURST section to its base and its one-READ geometry: the
+    /// identification instrument is the last region.
     #[test]
-    fn config_current_terms_close_the_fusion_block() {
-        use super::config::addr::{fault_cfg, fusion};
-        use super::config::{ConfigRegs, POT_COUNTS_PER_A_MAX};
-        assert_eq!(fusion::L3_Q88, 0x06E);
-        assert_eq!(
-            [
-                fusion::POT_STEADY_COUNTS_PER_A,
-                fusion::POT_FAST_COUNTS_PER_A
-            ],
-            [0x070, 0x072]
-        );
-        assert_eq!(fault_cfg::POS_ERROR_TIME_TICKS, 0x074);
-        assert_eq!(fault_cfg::RAIL_FOLD_Q8 + 2, super::CALIB_BASE_ADDR);
-        assert_eq!(
-            core::mem::size_of::<ConfigRegs>(),
-            super::CONFIG_REGION_SIZE as usize
-        );
+    fn burst_region_is_one_read_wide() {
+        use super::burst::{self, addr::window};
+        assert_eq!(super::BURST_BASE_ADDR, 0x300);
+        assert_eq!(window::BURST_PAGE_ECHO, super::BURST_BASE_ADDR);
+        assert_eq!(window::BURST_SAMPLES_LEN, 0x3F2);
+        assert_eq!(window::BURST_RESTORE_DIR, 0x3FB);
+        assert_eq!(window::BURST_CHANS_ECHO, 0x3FC);
+        assert_eq!(window::BURST_FRAME_LEN, 0x3FD);
+        assert_eq!(burst::BURST_LEN, burst::PAGES * burst::PAGE_SAMPLES);
+    }
+
+    /// Inside every region, outside the protocol blocks' reserved bytes,
+    /// the ADC's scan landing and the tails, no gap between two fields is
+    /// wider than alignment needs: 1 B, or the 2 B that put an i32 on 4.
+    #[test]
+    fn no_hole_is_wider_than_alignment_needs() {
+        use super::*;
         let f = ControlTable::FIELDS;
-        for name in ["pot_steady_counts_per_a", "pot_fast_counts_per_a"] {
-            let d = f.iter().find(|d| d.name == name).unwrap();
-            assert!(d.writable, "{name}");
-            assert_eq!(d.kind, FieldKind::UInt, "{name}");
-            assert_eq!(
-                (d.min, d.max),
-                (None, Some(POT_COUNTS_PER_A_MAX as i32)),
-                "{name}"
+        // (gap start, width): the protocol blocks' reserved bytes, the
+        // ADC's landing ahead of `pos`, the room the kernel's 20 B drive
+        // copy holds and the pad that ends its span on a word.
+        let allowed: [(u16, u16); 7] = [
+            (0x009, 1),
+            (0x00C, 4),
+            (0x01C, 20),
+            (0x04C, 18),
+            (0x0E2, 2),
+            (0x154, 12),
+            (0x1D6, 2),
+        ];
+        let ends = [
+            TELEMETRY_BASE_ADDR,
+            CONTROL_BASE_ADDR,
+            CONFIG_BASE_ADDR,
+            CALIB_BASE_ADDR,
+            PROFILE_BASE_ADDR,
+            BURST_BASE_ADDR,
+            1024,
+        ];
+        for w in f.windows(2) {
+            let (gap, width) = (w[0].addr + w[0].width, w[1].addr - (w[0].addr + w[0].width));
+            if width == 0 || allowed.contains(&(gap, width)) {
+                continue;
+            }
+            if ends.iter().any(|&e| w[1].addr >= e && gap < e) {
+                // a region's tail: the next field opens the next region
+                assert!(ends.contains(&w[1].addr), "{} opens no region", w[1].name);
+                continue;
+            }
+            assert!(
+                width == 1 || (width == 2 && w[1].width == 4),
+                "{width} B hole at {gap:#05x} ahead of {}",
+                w[1].name
             );
         }
     }
 
-    /// The burst block is an ABI pin: it stays put behind the two reserved
-    /// bytes `boot_mode` left, two-byte aligned without repr(C) inserting
-    /// invisible padding.
     #[test]
-    fn control_burst_stays_behind_the_reserved_system_bytes() {
-        use super::control::addr::burst;
-        assert_eq!(burst::BURST_DUTY_Q15, 0x196);
-        assert_eq!(burst::BURST_ARM, 0x198);
-        assert_eq!(burst::BURST_PAGE, 0x199);
-        assert_eq!(burst::BURST_CHANS, 0x19A);
-    }
-
-    /// The position table window appends after the burst block: page, command
-    /// and points contiguous so one WRITE carries a page, the state RO behind
-    /// them, the points a writable byte blob with no scalar rule.
-    #[test]
-    fn control_pos_lut_window_appends_after_burst() {
-        use super::control::addr::pos_lut;
-        use crate::pos_lut::{PAGE_POINTS, PAGES, cmd};
-        assert_eq!(pos_lut::POS_LUT_PAGE, 0x19C);
-        assert_eq!(pos_lut::POS_LUT_CMD, 0x19D);
-        assert_eq!(pos_lut::POS_LUT_POINTS, 0x19E);
-        assert_eq!(pos_lut::POS_LUT_STATE, 0x1DE);
-        let f = ControlTable::FIELDS;
-        let by = |n: &str| f.iter().find(|d| d.name == n).unwrap();
-        let page = by("pos_lut_page");
-        assert!(page.writable);
-        assert_eq!(page.max, Some(PAGES as i32 - 1));
-        let cmd = by("pos_lut_cmd");
-        assert!(cmd.writable);
-        assert_eq!(cmd.max, Some(cmd::MAX as i32));
-        let points = by("pos_lut_points");
-        assert!(points.writable);
-        assert_eq!(points.kind, FieldKind::Bytes);
-        assert_eq!(points.width, 2 * PAGE_POINTS as u16);
-        assert!(!by("pos_lut_state").writable);
-    }
-
-    /// The TEL arm appends after the position table window out of the
-    /// reserved tail, past the deleted ident switch's byte: chunks then
-    /// count, so one WRITE sets the row and arms; every earlier address and
-    /// the region size stay put, and a write to the old switch is refused.
-    /// The loop-margin stimulus's two fields follow the count, the last
-    /// CONTROL fields.
-    #[test]
-    fn control_tel_arm_appends_after_pos_lut() {
-        use super::control::addr::{inject, pos_lut, tel};
-        assert_eq!(pos_lut::POS_LUT_STATE, 0x1DE);
-        assert_eq!(
-            [
-                tel::TEL_CHUNK0_ADDR,
-                tel::TEL_CHUNK0_LEN,
-                tel::TEL_CHUNK1_ADDR,
-                tel::TEL_CHUNK1_LEN,
-                tel::TEL_COUNT
-            ],
-            [0x1E2, 0x1E4, 0x1E6, 0x1E8, 0x1EA]
-        );
-        assert_eq!(
-            core::mem::size_of::<super::ControlRegs>(),
-            super::CONTROL_REGION_SIZE as usize
-        );
-        let f = ControlTable::FIELDS;
-        let by = |n: &str| f.iter().find(|d| d.name == n).unwrap();
-        assert!(f.iter().all(|d| d.addr != 0x1E0 && d.name != "ident_agg"));
-        for name in [
-            "tel_chunk0_addr",
-            "tel_chunk0_len",
-            "tel_chunk1_addr",
-            "tel_chunk1_len",
-            "tel_count",
-            "bench_inject_accel_q88",
-            "bench_inject_half_periods",
-        ] {
-            assert!(by(name).writable, "{name}");
-        }
-        assert_eq!(
-            [
-                inject::BENCH_INJECT_ACCEL_Q88,
-                inject::BENCH_INJECT_HALF_PERIODS
-            ],
-            [0x1EC, 0x1EE]
-        );
+    fn no_field_names_the_encoder_words() {
         assert!(
-            f.iter()
-                .all(|d| d.addr <= inject::BENCH_INJECT_HALF_PERIODS || d.addr >= 0x200)
+            ControlTable::FIELDS
+                .iter()
+                .all(|d| d.name != "enc_a" && d.name != "enc_b")
         );
-    }
-
-    /// TELEMETRY behind the sec 5.4 common block and the mode bytes: the
-    /// tick block first, 4-aligned, the ADC's two scans at its front in
-    /// slot order, the published shunt and taps behind them, then the
-    /// medium-rate blocks; health, the taps' floor and the estimate in
-    /// TELEMETRY-EXT. The common row sets are each at most two chunks of
-    /// 12 B: the ident four (pos, then duty to vdiff), the default six (pos,
-    /// then current_raw to current_trough), the R/L set (vbus_raw to duty).
-    #[test]
-    fn telemetry_lands_the_scans_at_the_tick_block_front() {
-        use super::telemetry::addr::{estimates, limits, refs, tick};
-        use super::telemetry_ext::addr::{health, inject, limits_ext, therm};
-        assert_eq!(
-            [tick::POS, tick::VBUS_RAW, tick::NTC_RAW],
-            [0x224 + 18, 0x238, 0x23A]
-        );
-        assert_eq!(
-            [tick::CURRENT_RAW, tick::VMOTOR_A, tick::VMOTOR_B],
-            [0x23C, 0x23E, 0x240]
-        );
-        assert_eq!(
-            [
-                tick::DUTY_TICKS,
-                tick::CURRENT_TROUGH,
-                tick::I_TICK_COUNTS,
-                tick::VDIFF_COUNTS
-            ],
-            [0x242, 0x244, 0x246, 0x248]
-        );
-        assert_eq!(
-            [
-                tick::VMOTOR_A_TROUGH,
-                tick::VMOTOR_B_TROUGH,
-                tick::TICK_FLAGS
-            ],
-            [0x24A, 0x24C, 0x24E]
-        );
-        assert_eq!(tick::SAMPLE_TICK, 0x250);
-        assert_eq!(estimates::THETA_HAT_Q16, 0x258);
-        assert_eq!(estimates::R_HAT_Q12, 0x26A);
-        assert_eq!(refs::CURRENT_BIAS_COUNTS, 0x26C);
-        assert_eq!(refs::ENC_B, 0x272);
-        assert_eq!(refs::VREF_RAW, 0x274);
-        assert_eq!(limits::LIMIT_FLAGS, 0x27C);
-        assert_eq!(limits::WINDOW_FLOOR_Q15, 0x27E);
-        assert_eq!(super::TELEMETRY_EXT_BASE_ADDR, 0x3C0);
-        assert_eq!(health::TICK_LOAD_MEAN_Q15, 0x3C0);
-        assert_eq!(health::WRITE_LATE_COUNT, 0x3C8);
-        assert_eq!(health::STACK_FREE_MIN, 0x3CA);
-        assert_eq!(limits_ext::WINDOW_V_FLOOR_Q15, 0x3CC);
-        assert_eq!([therm::T_NTC_CC, therm::THERM_FLAGS], [0x3D0, 0x3D2]);
-        assert_eq!(inject::BENCH_OMEGA_REF_Q16, 0x3D4);
-        assert_eq!(
-            core::mem::size_of::<super::TelemetryRegs>(),
-            super::TELEMETRY_REGION_SIZE as usize
-        );
-        let f = ControlTable::FIELDS;
-        let by = |n: &str| f.iter().find(|d| d.name == n).unwrap();
-        for name in [
-            "tick_over_count",
-            "tick_lost_count",
-            "tel_drop_count",
-            "write_late_count",
-        ] {
-            assert!(by(name).writable, "{name} is host-clearable");
-        }
-        for name in [
-            "tick_load_mean_q15",
-            "stack_free_min",
-            "pos",
-            "tick_flags",
-            "bench_omega_ref_q16",
-        ] {
-            assert!(!by(name).writable, "{name} must stay RO");
-        }
-    }
-
-    /// Pins the BURST section to its base and its one-READ geometry.
-    #[test]
-    fn burst_region_is_one_read_wide() {
-        use super::burst::{self, addr::window};
-        assert_eq!(super::BURST_BASE_ADDR, 0x2C0);
-        assert_eq!(window::BURST_PAGE_ECHO, super::BURST_BASE_ADDR);
-        assert_eq!(window::BURST_SAMPLES_LEN, 0x3B2);
-        assert_eq!(window::BURST_RESTORE_DIR, 0x3BB);
-        assert_eq!(window::BURST_CHANS_ECHO, 0x3BC);
-        assert_eq!(window::BURST_FRAME_LEN, 0x3BD);
-        assert_eq!(burst::BURST_LEN, burst::PAGES * burst::PAGE_SAMPLES);
     }
 
     /// Pins the profile region to its protocol sec 5.4 address pin and its

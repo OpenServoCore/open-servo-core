@@ -156,8 +156,9 @@ impl Registry {
     }
 
     /// Pick the descriptor for a servo-reported (model, packed fw): same
-    /// major, largest known minor at or below the servo's. Patch is
-    /// irrelevant to the layout.
+    /// major, largest known minor at or below the servo's; while the major
+    /// is 0, the servo's exact minor only, since a 0.x table promises no
+    /// compatibility (protocol sec 5.4). Patch is irrelevant to the layout.
     pub fn select(&self, model: u16, fw: u16) -> Selection<'_> {
         let (major, minor, _) = unpack_version(fw);
         let mut known = self.descriptors.iter().filter(|d| d.model_number == model);
@@ -172,7 +173,7 @@ impl Registry {
                 newest = d;
             }
             if d.firmware_major == major
-                && d.firmware_minor <= minor
+                && (d.firmware_minor == minor || (major != 0 && d.firmware_minor < minor))
                 && best.is_none_or(|b| d.firmware_minor > b.firmware_minor)
             {
                 best = Some(d);
@@ -407,6 +408,31 @@ mod tests {
         assert!(matches!(
             reg.select(0x0999, pack_version(1, 2, 0)),
             Selection::UnknownModel
+        ));
+    }
+
+    /// While the major is 0 a minor is a whole layout: a 0.1 servo gets no
+    /// 0.2 descriptor and a 0.2 servo no 0.1 one.
+    #[test]
+    fn a_0_1_servo_gets_no_0_2_descriptor() {
+        let mut reg = Registry::new();
+        reg.push(at(257, 0, 2));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 1, 2)),
+            Selection::Incompatible { newest: (0, 2) }
+        ));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 3, 0)),
+            Selection::Incompatible { newest: (0, 2) }
+        ));
+        reg.push(at(257, 0, 1));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 2, 0)),
+            Selection::Exact(d) if version(d) == (0, 2)
+        ));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 1, 2)),
+            Selection::Exact(d) if version(d) == (0, 1)
         ));
     }
 

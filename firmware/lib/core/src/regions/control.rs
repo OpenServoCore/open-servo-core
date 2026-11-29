@@ -19,6 +19,7 @@ pub enum Mode {
 #[ct_block(hooks = crate::regions::hooks::ControlTableHookEvents)]
 pub struct ControlLifecycle {
     pub torque_enable: bool,
+    pub mode: Mode,
     /// Let the motor stall on purpose: drops the stall trip and the endstop
     /// band, and NOTHING else - the peak, rail and goal
     /// ceilings still compose. Identification pushes into a hard stop to measure R and
@@ -31,12 +32,14 @@ pub struct ControlLifecycle {
     /// longer than the lease.
     pub stall_permit: bool,
     #[ct_field(skip)]
-    pub _rsvd_mode: u16,
-    pub mode: Mode,
-    #[ct_field(skip)]
     pub _rsvd_align: u8,
     #[ct_field(le = &config::addr::loop_current::DUTY_MAX_Q15, abs)]
     pub goal_duty: i16,
+    /// Current-mode reference; magnitude cap in Velocity and Position.
+    /// Zero requests no cap in those modes. OpenLoop uses goal_duty.
+    #[ct_field(le = &config::addr::limits::CURRENT_LIMIT_COUNTS, abs)]
+    pub goal_current: i16,
+    pub goal_velocity: i32,
     /// Phys-validated, soft-clamped: garbage outside the rails rejects; an
     /// out-of-soft goal runs to the soft wall (trajectory clamp) instead of
     /// bouncing the write.
@@ -45,11 +48,6 @@ pub struct ControlLifecycle {
         &config::addr::pos_phys::POS_MAX_PHYS_COUNTS,
     ))]
     pub goal_position: i32,
-    pub goal_velocity: i32,
-    /// Current-mode reference; magnitude cap in Velocity and Position.
-    /// Zero requests no cap in those modes. OpenLoop uses goal_duty.
-    #[ct_field(le = &config::addr::limits::CURRENT_LIMIT_COUNTS, abs)]
-    pub goal_current: i16,
     /// Bus dead-man, kernel ticks (20 kHz: 20000 is one second, 65535 about
     /// 3.3 s; kernel sec 2.7). A nonzero value with torque on is a countdown
     /// that every instruction the bus dispatches to this servo reloads and
@@ -57,6 +55,9 @@ pub struct ControlLifecycle {
     /// coasts until the torque enable ack. Torque off clears the countdown;
     /// a fresh enable starts it from the field. 0 is off.
     pub bus_deadman_ticks: u16,
+    /// Room for one more drive command inside the kernel's 20 B copy.
+    #[ct_field(skip)]
+    pub _rsvd_tail: u16,
 }
 
 /// Shunt-burst request. `burst_arm` is level, not an edge: 1 asks for a capture, 0
@@ -82,8 +83,7 @@ pub struct ControlBurst {
 /// lamp for that many control ticks (20 kHz: 2000 is 100 ms, 65535 about
 /// 3.3 s) above every other lamp rule, then the field reads 0 again. The
 /// host's own time of the write is the event; the lamp follows within one
-/// main-loop pass. Sits where `boot_mode` was (now a MGMT REBOOT arg,
-/// protocol sec 9.5), so the burst block keeps its addresses.
+/// main-loop pass.
 #[repr(C)]
 #[derive(Copy, Clone, Default, Block)]
 pub struct ControlStat {
@@ -166,15 +166,13 @@ pub const INJECT_ACCEL_MAX_Q88: u16 = 0x7FFF;
 )]
 pub struct ControlRegs {
     pub lifecycle: ControlLifecycle,
-    pub stat: ControlStat,
-    pub burst: ControlBurst,
     pub pos_lut: ControlPosLut,
-    #[ct_section(skip)]
-    pub _rsvd_ident: [u8; 2],
     pub tel: ControlTel,
+    pub burst: ControlBurst,
+    pub stat: ControlStat,
     pub inject: ControlInject,
     #[ct_section(skip)]
-    pub _rsvd_tail: [u8; 16],
+    pub _rsvd_tail: [u8; 18],
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ use crate::files::Fs;
 use crate::steps::Load;
 
 /// The table layouts this tool knows, compiled from the checked-in export.
-const DESCRIPTORS: &[&str] = &[include_str!("../../../descriptors/osc-servo/0.1.json")];
+const DESCRIPTORS: &[&str] = &[include_str!("../../../descriptors/osc-servo/0.2.json")];
 
 #[derive(Parser, Debug)]
 #[command(
@@ -433,6 +433,9 @@ async fn connect(baud: &str, id: Id) -> Result<(Client<NusbPipe>, Descriptor)> {
     }
     let d = match reg.select(ping.model, ping.fw) {
         Selection::Exact(d) | Selection::OlderMinor(d) => d.clone(),
+        Selection::Incompatible { .. } if !osc_client::layout_matches(ping.fw) => {
+            bail!("{}", Error::Layout { fw: ping.fw })
+        }
         _ => bail!(
             "no descriptor of this tool is the servo's (model {:#06x}, fw {:#06x})",
             ping.model,

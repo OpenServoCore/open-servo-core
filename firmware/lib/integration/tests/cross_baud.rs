@@ -86,12 +86,13 @@ fn migration_garble_storms_the_switched_receiver() {
     let mut sim = Sim::new(BaudRate::B1000000);
     let s = sim.add_servo(ID5);
     sim.run();
-    // WRITE baud_rate_idx = 3 (table 0x011): acks at 1M, applies after.
+    // WRITE baud_rate_idx = 3: acks at 1M, applies after.
+    let [lo, hi] = osc_protocol::table::BAUD_RATE_IDX.to_le_bytes();
     sim.host_send(&instruction(
         ID5,
         Opcode::Write,
         0,
-        &[0x11, 0x00, BaudRate::B3000000.as_idx()],
+        &[lo, hi, BaudRate::B3000000.as_idx()],
     ));
     let frames = sim.run();
     assert_eq!(

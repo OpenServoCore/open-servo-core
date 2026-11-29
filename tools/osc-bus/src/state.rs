@@ -15,8 +15,7 @@ use osc_client::nusb::NusbPipe;
 use osc_client::pipe::Pipe;
 use osc_client::store_state::{self, StoreState, fault};
 use osc_client::{Error, Id, ResultCode};
-use osc_protocol::table::CONFIG_COMMON_END;
-use osc_servo_core::regions::CONTROL_BASE_ADDR;
+use osc_protocol::table::{CONFIG_COMMON_END, PROFILE_START};
 
 use crate::bus::Bus;
 use crate::descriptor;
@@ -287,11 +286,12 @@ fn restore(c: &mut Client<NusbPipe>, id: Id, d: &Descriptor, path: &Path) -> Res
     Ok(())
 }
 
-/// A field SAVE persists: past the protocol's identity/comms front and
-/// before the first volatile block. The identity front would move the
-/// servo mid-restore; CONTROL and the blocks after it are not table state.
+/// A field SAVE persists: the settings and the calibration, from the end
+/// of the protocol's bus settings up to the read profiles (CALIB's end).
+/// The bus settings would move the servo mid-restore; identity, NOW and
+/// COMMAND lie in front of them and are not table state.
 fn persisted(f: &Field) -> bool {
-    f.addr >= CONFIG_COMMON_END && f.addr < CONTROL_BASE_ADDR
+    f.addr >= CONFIG_COMMON_END && f.addr < PROFILE_START
 }
 
 #[cfg(test)]

@@ -1715,7 +1715,7 @@ mod tests {
             Descriptor::parse(
                 &std::fs::read_to_string(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../descriptors/osc-servo/0.1.json"
+                    "/../descriptors/osc-servo/0.2.json"
                 ))
                 .expect("descriptor"),
             )

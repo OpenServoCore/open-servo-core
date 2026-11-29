@@ -1,7 +1,9 @@
-//! Typed views over the common register block (protocol sec 5.4) -- the
+//! Typed views over the common register blocks (protocol sec 5.4) - the
 //! only registers a model-agnostic client may name. One READ per view;
 //! layout comes from the `osc_protocol::table` consts, which the servo's
-//! pin test holds to the wire.
+//! pin test holds to the wire. Identity sits at the same place on every
+//! firmware version; every other view stands behind
+//! [`Client::check_layout`].
 
 use osc_protocol::table;
 use osc_protocol::wire::Id;
@@ -37,15 +39,18 @@ pub async fn identity<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<Identity, Er
     if b.len() < 9 {
         return Err(short("identity"));
     }
+    let fw = u16::from_le_bytes([b[2], b[3]]);
+    c.note_version(id, fw);
     Ok(Identity {
         model: u16::from_le_bytes([b[0], b[1]]),
-        fw: u16::from_le_bytes([b[2], b[3]]),
+        fw,
         capabilities: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
         hw: b[8],
     })
 }
 
 pub async fn health<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<Health, Error> {
+    c.check_layout(id).await?;
     let b = c.read(id, table::FAULT_FLAGS, 12).await?;
     if b.len() < 12 {
         return Err(short("health"));
@@ -62,6 +67,7 @@ pub async fn health<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<Health, Error>
 /// Zero both transport counters -- contiguous by the sec 5.4 layout, so a
 /// single 8-byte write clears them atomically.
 pub async fn clear_counters<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<(), Error> {
+    c.check_layout(id).await?;
     c.write(id, table::CRC_FAIL_COUNT, &[0u8; 8]).await
 }
 
@@ -74,6 +80,9 @@ pub async fn sync_response_deadline<P: Pipe>(
     ids: &[Id],
     us: u16,
 ) -> Result<Vec<(Id, u16)>, Error> {
+    for &id in ids {
+        c.check_layout(id).await?;
+    }
     c.set_response_deadline(us).await?;
     let mut rewritten = Vec::new();
     for &id in ids {

@@ -118,7 +118,7 @@ impl Winding {
         let t_ntc = thermal::ntc_cc(raw, &ntc);
         let (t_cc, flags) = match t_ntc {
             Some(base) if th.th_rise_q016 != 0 => {
-                let tau_s = heat_tau_s(lim.thermal_tau_s);
+                let tau_s = heat_tau_s(t.config.thermal.thermal_tau_s);
                 self.heat += (self.i_sq_mean - self.heat) * -(-dt_s / tau_s).exp_m1();
                 let t_cc = base as i32 + thermal::rise_cc(self.heat as u32, th.th_rise_q016);
                 (t_cc.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16, 0)
@@ -133,10 +133,10 @@ impl Winding {
         t.telemetry.tick.ntc_raw = raw;
         t.telemetry.estimates.t_winding_cc = t_cc;
         t.telemetry.estimates.i_lim_counts = fold.lim;
-        t.telemetry_ext.therm.t_ntc_cc = t_ntc.unwrap_or(0);
-        t.telemetry_ext.therm.therm_flags = flags;
+        t.telemetry.estimates.t_ntc_cc = t_ntc.unwrap_or(0);
+        t.telemetry.estimates.therm_flags = flags;
         let m = t.calib.motor;
-        t.telemetry.mode.refused_modes = belt::of(
+        t.telemetry.state.refused_modes = belt::of(
             m.recip_ke_q610,
             m.ke_vpc_q412,
             t.config.limits.current_limit_counts,

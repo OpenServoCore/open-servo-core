@@ -364,6 +364,26 @@ that sets the fold's slope stays a board default the host may rewrite.
 Lesson: one field, one fact; a floor the firmware must hold belongs to
 the board, and a line the product chooses belongs to the host.
 
+### The table's first layout
+
+Until firmware 0.2 the table opened on CONFIG: one 32 B common block held
+who the servo is and how it talks, its identity half read-only inside a
+saved region, so the CONFIG image stored the identity bytes and the
+overlay skipped them on load. Status sat at 0x200, the profile region at
+0x280, and TELEMETRY spilled into an overflow block at 0x3C0, so a host's
+first look at a servo took several reads and the saved bytes lay in two
+runs. The fields had been added where room was, not where a reader looks
+for them. The 0.2 layout orders the regions as a user reads them:
+identity, alone at 0x000 and never saved; one TELEMETRY region with status
+at its front; CONTROL; then CONFIG with the bus settings at its front,
+CALIB and PROFILE, adjacent, the one saved run. Identity is the only
+block that keeps its address, so any host names any servo's firmware, and
+the protocol blocks moved under it; a host now checks a servo's minor
+before any block call, since while MAJOR is 0 a minor is a whole layout.
+The images of the 0.1 layout boot on defaults. Lesson: a register map is
+read far more often than it is extended; lay it out for the reader, and
+keep only the bytes that tell the layout apart fixed.
+
 ## Recurring lessons
 
 - **Measure before structuring.** Twice I built structure to avoid a cost

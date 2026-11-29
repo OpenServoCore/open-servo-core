@@ -20,29 +20,12 @@ pub enum StallResponse {
     Yield = 1,
 }
 
-/// protocol sec 5.4 CONFIG-COMMON block: identity RO at the region front,
-/// comms RW at 0x010, reserved bytes between and behind. Model-specific
-/// config starts at 0x020.
+/// protocol sec 5.4 CONFIG-COMMON block: how the servo talks, RW at the
+/// region front, reserved bytes behind. Model-specific config follows it.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 #[ct_block(hooks = crate::regions::hooks::ControlTableHookEvents)]
 pub struct ConfigCommon {
-    #[ct_field(access = ro)]
-    pub model_number: u16,
-    #[ct_field(access = ro)]
-    pub firmware_version: u16,
-    #[ct_field(access = ro)]
-    pub capability_flags: u32,
-    #[ct_field(access = ro)]
-    pub hardware_revision: u8,
-    #[ct_field(skip)]
-    pub _rsvd_identity: u8,
-    #[ct_field(access = ro)]
-    pub tel_row_bytes_max: u8,
-    #[ct_field(access = ro)]
-    pub tel_chunks_max: u8,
-    #[ct_field(skip)]
-    pub _rsvd_tel: [u8; 4],
     #[ct_field(within = (1u8, 249u8), hook = on_id_write)]
     pub id: u8,
     // `BaudRate` index; le gate = the enum ceiling. Zero (0.5M, the rescue
@@ -136,18 +119,11 @@ pub struct ConfigLoopVelocity {
     pub j_ff_q88: u16,
 }
 
-/// Position P gain, anti-hunt hold deadband, the speed ceiling, the move
-/// speed and the profile's acceleration.
+/// The speed ceiling, the move speed, the profile's acceleration, the
+/// anti-hunt hold deadband and the position P gain.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct ConfigLoopPosition {
-    pub p_kp_q88: u16,
-    /// Raw counts of the position sensor, scaled by the position table's
-    /// local gain into the linearized error. 0 = hold disabled. Hold brakes
-    /// on position rest a shaft whose load estimate sits within
-    /// `fric_fc_counts`, and keeps a loaded one's current with its velocity
-    /// integral frozen (position.rs).
-    pub pos_deadband_counts: u16,
     /// The hard speed limit calibration writes: the position loop's output
     /// and the Velocity goal clamp at it, and Current mode's band folds
     /// under it. 0 = unset: every closed mode is refused. It sits
@@ -160,8 +136,13 @@ pub struct ConfigLoopPosition {
     pub velocity_limit_cps: u16,
     /// c/s per medium tick.
     pub accel_limit_q88: u16,
-    #[ct_field(skip)]
-    pub _rsvd_align: u16,
+    /// Raw counts of the position sensor, scaled by the position table's
+    /// local gain into the linearized error. 0 = hold disabled. Hold brakes
+    /// on position rest a shaft whose load estimate sits within
+    /// `fric_fc_counts`, and keeps a loaded one's current with its velocity
+    /// integral frozen (position.rs).
+    pub pos_deadband_counts: u16,
+    pub p_kp_q88: u16,
 }
 
 // The profile's acceleration is a clamp, not a gain: at 0 the profile never
@@ -174,45 +155,38 @@ pub const DEFAULT_ACCEL_LIMIT_Q88: u16 = 3840;
 // backstop; identification refines it from the measured sigma_theta.
 pub const DEFAULT_POS_DEADBAND_COUNTS: u16 = 12;
 
-/// The hard peak cap, the continuous rating and its time constant, the
-/// stall policy, the overcurrent trip window.
+/// The motor's polarity and its brake at zero duty, the hard peak cap,
+/// the overcurrent trip, the stall policy and the collision trip.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct ConfigLimits {
+    /// false = the wiring is reversed: the kernel negates its motor output so
+    /// positive duty and current still increase position counts.
+    pub drive_polarity: bool,
+    /// true = Brake at zero commanded duty in OpenLoop (default coast).
+    pub openloop_zero_brake: bool,
     /// The hard peak cap: the motor's nameplate stall current, which the
     /// train is rated to deliver. Nothing composes over it. 0 = unset:
     /// every closed mode is refused, and OpenLoop runs under
     /// `oc_trip_counts`.
     pub current_limit_counts: u16,
+    pub oc_trip_counts: u16,
+    pub oc_trip_ticks: u8,
     pub stall_response: StallResponse,
-    /// false = the wiring is reversed: the kernel negates its motor output so
-    /// positive duty and current still increase position counts.
-    pub drive_polarity: bool,
-    /// Kernel ticks (`CalibSense.tick_hz`).
-    pub stall_time_ticks: u32,
-    pub stall_omega_max_cps: u16,
     /// The yield current: the press detector's trigger (a held current
     /// over it with the shaft still for `stall_time_ticks`) and the level
     /// the limit folds to under Yield. Not a thermal rating: the winding
     /// estimate's cutoff is the one thermal limit. 0 reads as the cap: the
     /// press at the cap.
     pub yield_current_counts: u16,
+    pub stall_omega_max_cps: u16,
+    /// Kernel ticks (`CalibSense.tick_hz`).
+    pub stall_time_ticks: u32,
     /// The press fold lets go once the held current reads under this.
     pub stall_release_counts: u16,
     /// Collision trip: |tau_d| above this is model-unexplained torque;
     /// `u16::MAX` trips nothing.
     pub collision_trip_counts: u16,
-    pub oc_trip_counts: u16,
-    pub oc_trip_ticks: u8,
-    /// true = Brake at zero commanded duty in OpenLoop (default coast).
-    pub openloop_zero_brake: bool,
-    /// The rotor heat node's time constant in seconds. The kernel runs it
-    /// at the nearest power of two of its 16 ms period
-    /// (`kernel::phases::loops::limits::tau_shift`), capped at the longest
-    /// leak, 524 s; 0 runs one period (16 ms) and 1 s runs 64 (1.02 s).
-    pub thermal_tau_s: u16,
-    #[ct_field(skip)]
-    pub _rsvd_align: u16,
 }
 
 // The press detector's rest speed and dwell, in the kernel's position
@@ -230,7 +204,7 @@ pub const STALL_TAU_TRIP_OFF: u16 = u16::MAX;
 // `vmotor_counts`.
 pub const BURST_MAX_MV: u16 = 3200;
 
-/// The winding estimate's cutoff and the body node's leak:
+/// The winding estimate's cutoff and the two heat nodes' leaks:
 /// `thermal_tau2_s` in seconds to the nearest octave of the SLOW period
 /// like `thermal_tau_s`, 0 = no body node.
 #[repr(C)]
@@ -240,9 +214,11 @@ pub struct ConfigThermal {
     /// winding estimate reads this or more, and the host's ack relatches
     /// until it reads less.
     pub cutoff_cc: i16,
-    /// Held so the blocks after it and the saved image keep their layout.
-    #[ct_field(skip)]
-    pub _rsvd: u16,
+    /// The rotor heat node's time constant in seconds. The kernel runs it
+    /// at the nearest power of two of its 16 ms period
+    /// (`kernel::phases::loops::limits::tau_shift`), capped at the longest
+    /// leak, 524 s; 0 runs one period (16 ms) and 1 s runs 64 (1.02 s).
+    pub thermal_tau_s: u16,
     pub thermal_tau2_s: u16,
 }
 
@@ -279,18 +255,11 @@ pub const DEFAULT_L1_Q016: u16 = 16384;
 pub const DEFAULT_L2_Q88: u16 = 1024;
 pub const DEFAULT_L3_Q88: u16 = 128;
 
-/// Fault thresholds: position-error window, sensor-delta screen, and the
-/// rail fold's slope.
+/// Fault thresholds: the rail fold's slope, the position-error window and
+/// the sensor-delta screen.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct ConfigFaultCfg {
-    /// Kernel ticks (`CalibSense.tick_hz`).
-    pub pos_error_time_ticks: u32,
-    pub pos_error_counts: u16,
-    pub sensor_delta_max: u16,
-    pub sensor_bad_count: u8,
-    #[ct_field(skip)]
-    pub _rsvd_align: u8,
     /// The rail fold: the ceiling is this many counts per vcount the rail
     /// sits over the board's floor (`KernelTiming::rail_floor_counts`), Q8,
     /// so it reaches the cap `cap / slope` vcounts above the floor and zero
@@ -298,6 +267,13 @@ pub struct ConfigFaultCfg {
     /// browning the chip out. The slope is the source admittance a stall
     /// must not sag the rail through; 0 = off.
     pub rail_fold_q8: u16,
+    pub pos_error_counts: u16,
+    /// Kernel ticks (`CalibSense.tick_hz`).
+    pub pos_error_time_ticks: u32,
+    pub sensor_delta_max: u16,
+    pub sensor_bad_count: u8,
+    #[ct_field(skip)]
+    pub _rsvd_align: u8,
 }
 
 // Wide screens so healthy motion never trips; tighten per application.
@@ -320,13 +296,15 @@ pub struct ConfigRegs {
     pub common: ConfigCommon,
     pub pos_phys: ConfigPosPhys,
     pub pos_soft: ConfigPosSoft,
-    pub loop_current: ConfigLoopCurrent,
-    pub loop_velocity: ConfigLoopVelocity,
-    pub loop_position: ConfigLoopPosition,
     pub limits: ConfigLimits,
-    pub thermal: ConfigThermal,
-    pub fusion: ConfigFusion,
     pub fault_cfg: ConfigFaultCfg,
+    pub thermal: ConfigThermal,
+    pub loop_position: ConfigLoopPosition,
+    pub loop_velocity: ConfigLoopVelocity,
+    pub loop_current: ConfigLoopCurrent,
+    pub fusion: ConfigFusion,
+    #[ct_section(skip)]
+    pub _rsvd_tail: [u8; 6],
 }
 
 /// Boot-time seed for `ControlTable.config`; stamped pre-IRQ, then host-owned.

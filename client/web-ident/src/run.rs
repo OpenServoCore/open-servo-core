@@ -23,7 +23,7 @@ use serde::Serialize;
 
 /// The table layouts this module knows: the CLI's, from the checked-in
 /// export.
-const DESCRIPTORS: &[&str] = &[include_str!("../../../descriptors/osc-servo/0.1.json")];
+const DESCRIPTORS: &[&str] = &[include_str!("../../../descriptors/osc-servo/0.2.json")];
 
 /// The name a run's records carry.
 pub const TOOL: &str = concat!("osc-client-web-ident ", env!("CARGO_PKG_VERSION"));

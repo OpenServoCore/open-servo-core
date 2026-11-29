@@ -111,7 +111,7 @@ fn seed(shared: &Shared) {
         c.limits.oc_trip_counts = 2400;
         c.limits.oc_trip_ticks = 4;
         c.limits.openloop_zero_brake = false;
-        c.limits.thermal_tau_s = 4;
+        c.thermal.thermal_tau_s = 4;
         c.thermal.cutoff_cc = 10000;
         // 1200 counts over 200 vcounts: 6 counts per vcount
         c.fault_cfg.rail_fold_q8 = 6 << 8;
@@ -124,8 +124,8 @@ fn seed(shared: &Shared) {
         c.fault_cfg.sensor_delta_max = 256;
         c.fault_cfg.sensor_bad_count = 4;
         let cal = &mut t.calib;
-        cal.sense.i_window_min_ticks = 100;
-        cal.sense.v_window_min_ticks = 100;
+        cal.timing.i_window_min_ticks = 100;
+        cal.timing.v_window_min_ticks = 100;
         cal.motor.ke_vpc_q412 = 4096 >> PLANT_KE_SHIFT;
         cal.motor.r_q12 = 4096 << PLANT_R_SHIFT;
         cal.motor.recip_ke_q610 = 1024 << PLANT_KE_SHIFT;
@@ -565,7 +565,7 @@ mod deadman {
         lapses(&mut k, &sh, f);
         run_to(&mut k, &sh, f, phase::SPARE_A);
         sh.table.with(|t| {
-            assert_eq!(t.telemetry.mode.fault_code, faults::CODE_DEADMAN);
+            assert_eq!(t.telemetry.state.fault_code, faults::CODE_DEADMAN);
             assert_eq!(t.telemetry.common.fault_flags, faults::BIT_DEADMAN);
         });
         assert_eq!(faults::CODE_DEADMAN, 9);
@@ -687,9 +687,7 @@ mod deadman {
         fn period(k: &mut K, sh: &Shared, f: SensorFrame) -> i32 {
             k.on_scan(f, sh);
             run_to(k, sh, f, phase::SPARE_A);
-            let u = sh
-                .table
-                .with(|t| t.telemetry_ext.inject.bench_omega_ref_q16);
+            let u = sh.table.with(|t| t.telemetry.inject.bench_omega_ref_q16);
             assert_eq!(u, k.medium.omega_ref_q16, "PUBLISH carries the reference");
             u - k.medium.traj.omega_star_q16()
         }
@@ -908,13 +906,13 @@ fn the_injection_fields_are_ignored_without_the_feature() {
         k.on_scan(f, &sh);
         assert_eq!(k.medium.omega_ref_q16, k.medium.traj.omega_star_q16());
         sh.table
-            .with(|t| assert_eq!(t.telemetry_ext.inject.bench_omega_ref_q16, 0));
+            .with(|t| assert_eq!(t.telemetry.inject.bench_omega_ref_q16, 0));
     }
     assert_eq!(k.medium.omega_ref_q16, 1000 << 16);
 }
 
 fn limit_flags(sh: &Shared) -> u8 {
-    sh.table.with(|t| t.telemetry.limits.limit_flags)
+    sh.table.with(|t| t.telemetry.state.limit_flags)
 }
 
 #[test]
@@ -1182,8 +1180,8 @@ fn oc_latch_forces_disabled_despite_torque_enable() {
     }
     sh.table.with(|t| {
         assert_eq!(t.telemetry.common.fault_flags, faults::BIT_OVER_CURRENT);
-        assert_eq!(t.telemetry.mode.fault_code, faults::CODE_OVER_CURRENT);
-        assert_eq!(t.telemetry.mode.mode_active, Mode::OpenLoop as u8);
+        assert_eq!(t.telemetry.state.fault_code, faults::CODE_OVER_CURRENT);
+        assert_eq!(t.telemetry.state.mode_active, Mode::OpenLoop as u8);
     });
 }
 
@@ -1652,7 +1650,7 @@ fn lift(dropped: bool, first: u16, second: u16, oc_trip_counts: u16) -> Lift {
         t.control.lifecycle.torque_enable = true;
         t.control.lifecycle.mode = Mode::Current;
         t.control.lifecycle.goal_current = if dropped { 10 } else { 45 };
-        t.calib.sense.i_window_min_ticks = FLOOR;
+        t.calib.timing.i_window_min_ticks = FLOOR;
         t.config.limits.oc_trip_counts = oc_trip_counts;
         t.config.limits.oc_trip_ticks = 1;
     });
@@ -1765,8 +1763,8 @@ fn reversal(first: u16, second: u16, third: u16, oc_trip_counts: u16) -> Reversa
         t.control.lifecycle.mode = Mode::Current;
         t.control.lifecycle.goal_current = 120;
         t.config.loop_current.i_kp_q88 = 3 << 8;
-        t.calib.sense.i_window_min_ticks = FLOOR;
-        t.calib.sense.v_window_min_ticks = FLOOR;
+        t.calib.timing.i_window_min_ticks = FLOOR;
+        t.calib.timing.v_window_min_ticks = FLOOR;
         t.config.limits.oc_trip_counts = oc_trip_counts;
         t.config.limits.oc_trip_ticks = 2;
     });
@@ -1941,7 +1939,7 @@ fn the_motor_write_never_waits_for_the_medium_step() {
         t.control.lifecycle.torque_enable = true;
         t.control.lifecycle.mode = Mode::Current;
         t.control.lifecycle.goal_current = 120;
-        t.calib.sense.i_window_min_ticks = 64;
+        t.calib.timing.i_window_min_ticks = 64;
     });
     let mut k = kernel();
     // the window reads the reference: the loop holds its command
@@ -1984,7 +1982,7 @@ fn the_command_never_integrates_under_the_shunt_floor() {
         t.control.lifecycle.torque_enable = true;
         t.control.lifecycle.mode = Mode::Current;
         t.control.lifecycle.goal_current = -10;
-        t.calib.sense.i_window_min_ticks = FLOOR;
+        t.calib.timing.i_window_min_ticks = FLOOR;
     });
     let mut k = kernel();
     // a shaft at rest inside its friction: no window ever reads a current
@@ -2087,7 +2085,7 @@ fn the_band_under_the_floor_holds_at_most_the_floors_volts_over_r() {
         sh.table.with_mut(|t| {
             t.control.lifecycle.torque_enable = true;
             t.control.lifecycle.mode = Mode::Current;
-            t.calib.sense.i_window_min_ticks = FLOOR;
+            t.calib.timing.i_window_min_ticks = FLOOR;
         });
         let mut k = kernel();
         ticks(&mut k, &sh, rest, 2 * DECIM_MED as u32);
@@ -2131,8 +2129,8 @@ fn the_reference_held_under_the_floor_reaches_no_trip_and_no_back_emf_sum() {
             t.control.lifecycle.goal_current = 40;
             t.config.limits.oc_trip_counts = 30;
             t.config.limits.oc_trip_ticks = 1;
-            t.calib.sense.i_window_min_ticks = i_floor;
-            t.calib.sense.v_window_min_ticks = 20;
+            t.calib.timing.i_window_min_ticks = i_floor;
+            t.calib.timing.v_window_min_ticks = 20;
         });
         let mut k = kernel();
         for _ in 0..400 {
@@ -2154,7 +2152,7 @@ fn the_reference_held_under_the_floor_reaches_no_trip_and_no_back_emf_sum() {
     let published = sh.table.with(|t| {
         (
             t.telemetry.estimates.omega_bemf_cps,
-            t.telemetry.mode.omega_hat_src,
+            t.telemetry.estimates.omega_hat_src,
         )
     });
     assert_eq!(published, (0, 0));
@@ -2430,9 +2428,9 @@ fn therm(sh: &Shared) -> (i16, u8, u16, i16) {
     sh.table.with(|t| {
         (
             t.telemetry.estimates.t_winding_cc,
-            t.telemetry_ext.therm.therm_flags,
+            t.telemetry.estimates.therm_flags,
             t.telemetry.estimates.i_lim_counts,
-            t.telemetry_ext.therm.t_ntc_cc,
+            t.telemetry.estimates.t_ntc_cc,
         )
     })
 }
@@ -2659,7 +2657,7 @@ fn bare_heat_rig(sh: &Shared) -> Kernel<FakeIo> {
     seed_estimate(sh);
     write_config(sh, |t| {
         t.calib.thermal.th_rise_q016 = 0;
-        t.config.limits.thermal_tau_s = 0;
+        t.config.thermal.thermal_tau_s = 0;
     });
     kernel()
 }
@@ -3067,8 +3065,8 @@ fn publishes_land_in_the_table() {
         );
         assert_eq!(t.telemetry.estimates.i_lim_counts, 1200);
         assert_eq!(t.telemetry.estimates.vbus_counts, 3000);
-        assert_eq!(t.telemetry.mode.mode_active, Mode::Position as u8);
-        assert_eq!(t.telemetry.mode.fault_code, faults::CODE_NONE);
+        assert_eq!(t.telemetry.state.mode_active, Mode::Position as u8);
+        assert_eq!(t.telemetry.state.fault_code, faults::CODE_NONE);
         assert_eq!(t.telemetry.common.fault_flags, 0);
     });
 }
@@ -3171,7 +3169,7 @@ fn bias_feed_ignores_the_current_floor() {
     let sh = Shared::new();
     seed(&sh);
     sh.table.with_mut(|t| {
-        t.calib.sense.i_window_min_ticks = 40;
+        t.calib.timing.i_window_min_ticks = 40;
         t.control.lifecycle.torque_enable = true;
         t.control.lifecycle.mode = Mode::OpenLoop;
         t.control.lifecycle.goal_duty = 20000;
@@ -3431,7 +3429,7 @@ fn settle_gain_lifts_a_short_window_and_leaves_the_raw_sample() {
     let sh = Shared::new();
     seed(&sh);
     sh.table.with_mut(|t| {
-        t.calib.sense.i_window_min_ticks = 64;
+        t.calib.timing.i_window_min_ticks = 64;
         t.control.lifecycle.torque_enable = true;
         t.control.lifecycle.mode = Mode::OpenLoop;
         // 100 drive ticks
@@ -3764,7 +3762,7 @@ fn the_observer_reads_the_boxcar_speed_closed_two_ticks_ahead() {
             let boxcar = bemf::omega_cps_i16(late.boxcar.unwrap_or(0));
             let published = sh.table.with(|t| t.telemetry.estimates.omega_bemf_cps);
             assert_eq!(published, boxcar, "tick {tick}");
-            let src = sh.table.with(|t| t.telemetry.mode.omega_hat_src);
+            let src = sh.table.with(|t| t.telemetry.estimates.omega_hat_src);
             assert_eq!(src, late.boxcar.is_some() as u8, "tick {tick}");
         }
     }
@@ -4085,7 +4083,7 @@ fn the_loops_speed_is_the_observers_plus_the_boxcars_fast_part() {
         sh.table.with(|t| {
             (
                 t.telemetry.estimates.omega_hat_q16,
-                t.telemetry.mode.omega_hat_src,
+                t.telemetry.estimates.omega_hat_src,
                 t.telemetry.estimates.omega_bemf_cps,
             )
         })
@@ -4913,7 +4911,7 @@ fn hard_wall_stall_faults() {
     assert_eq!(k.faults.mask(), faults::BIT_STALL);
     assert!(matches!(last_cmd(&k), MotorCmd::Disabled));
     sh.table
-        .with(|t| assert_eq!(t.telemetry.mode.fault_code, faults::CODE_STALL));
+        .with(|t| assert_eq!(t.telemetry.state.fault_code, faults::CODE_STALL));
 }
 
 #[test]
@@ -6529,7 +6527,7 @@ fn openloop_pinned_mid_travel_still_stalls() {
     run_plant(&mut k, &sh, &mut plant, 20_000);
     assert_eq!(k.faults.mask(), faults::BIT_STALL);
     sh.table
-        .with(|t| assert_eq!(t.telemetry.mode.fault_code, faults::CODE_STALL));
+        .with(|t| assert_eq!(t.telemetry.state.fault_code, faults::CODE_STALL));
 }
 
 #[test]
@@ -6899,7 +6897,7 @@ fn first_tick_takes_the_configuration_without_a_write() {
     assert_eq!(ol_max(&k), 5000);
     assert_eq!(k.cfg.limits.stall_time_ticks, 1000, "50 ms");
     assert_eq!(
-        sh.table.with(|t| t.telemetry.limits.window_floor_q15),
+        sh.table.with(|t| t.telemetry.refs.window_floor_q15),
         k.cfg.ol_floor_q15
     );
 }
@@ -6907,7 +6905,7 @@ fn first_tick_takes_the_configuration_without_a_write() {
 #[test]
 fn floor_inputs_are_read_only() {
     use crate::regions::calib::CalibRegs;
-    use crate::regions::calib::addr::sense::{I_WINDOW_MIN_TICKS, V_WINDOW_MIN_TICKS};
+    use crate::regions::calib::addr::timing::{I_WINDOW_MIN_TICKS, V_WINDOW_MIN_TICKS};
     for input in [I_WINDOW_MIN_TICKS, V_WINDOW_MIN_TICKS] {
         assert!(
             CalibRegs::CT_WRITABLE_ABS
@@ -6932,15 +6930,15 @@ fn a_take_keeps_the_floors_of_the_first_tick() {
     let published = || {
         sh.table.with(|t| {
             (
-                t.telemetry.limits.window_floor_q15,
-                t.telemetry_ext.limits_ext.window_v_floor_q15,
+                t.telemetry.refs.window_floor_q15,
+                t.telemetry.refs.window_v_floor_q15,
             )
         })
     };
     let booted = (floors(&k), published());
     write_config(&sh, |t| {
-        t.calib.sense.i_window_min_ticks = 240;
-        t.calib.sense.v_window_min_ticks = 240;
+        t.calib.timing.i_window_min_ticks = 240;
+        t.calib.timing.v_window_min_ticks = 240;
         t.config.loop_current.duty_max_q15 = 5000;
     });
     for _ in 0..2 * DECIM_MED {
@@ -7101,7 +7099,7 @@ fn unset_limits_never_reach_a_closed_tick() {
                 );
             }
             assert_eq!(k.faults.code(), faults::CODE_CONFIG, "{case:?}");
-            let flags = sh.table.with(|t| t.telemetry.limits.limit_flags);
+            let flags = sh.table.with(|t| t.telemetry.state.limit_flags);
             assert_ne!(flags & limits::flag::UNSET, 0, "{case:?}");
         }
     }
@@ -7197,6 +7195,11 @@ fn next_set(sh: &Shared) -> [u32; SPAN_BYTES / 4] {
         // byte 0 of each word is a plain integer
         *w = w.wrapping_add(1);
     }
+    // the move speed's word moved it up one: the ceiling over it follows,
+    // so the set still holds `velocity_limit_cps <= speed_ceiling_cps`
+    use crate::regions::config::addr::loop_position::SPEED_CEILING_CPS;
+    let at = (SPEED_CEILING_CPS - SPAN_START) as usize;
+    words[at / 4] = words[at / 4].wrapping_add(1 << (8 * (at % 4)));
     words
 }
 
@@ -7691,7 +7694,7 @@ fn the_chain_runs_in_phase_order() {
         sh.table.with(|t| {
             (
                 t.telemetry.estimates.vbus_counts,
-                t.telemetry.mode.mode_active,
+                t.telemetry.state.mode_active,
             )
         })
     };
@@ -7919,7 +7922,7 @@ mod streaming {
         }
         assert_eq!(k.faults.mask(), faults::BIT_SENSOR);
         sh.table.with(|t| {
-            assert_eq!(t.telemetry.mode.fault_code, faults::CODE_SENSOR);
+            assert_eq!(t.telemetry.state.fault_code, faults::CODE_SENSOR);
             assert_eq!(t.telemetry.common.fault_flags, faults::BIT_SENSOR);
         });
     }

@@ -62,12 +62,12 @@ pub fn __run(cfg: BoardConfig, pre: Precomputed) -> ! {
         // SAFETY: table storage is 'static; single-byte volatile loads, and
         // a write landing from an ISR mid-pair costs one stale pass.
         let (fault_code, refused_modes) = unsafe {
-            let mode = &raw const (*crate::runtime::statics::SHARED.table.region_ptr())
+            let state = &raw const (*crate::runtime::statics::SHARED.table.region_ptr())
                 .telemetry
-                .mode;
+                .state;
             (
-                (&raw const (*mode).fault_code).read_volatile(),
-                (&raw const (*mode).refused_modes).read_volatile(),
+                (&raw const (*state).fault_code).read_volatile(),
+                (&raw const (*state).refused_modes).read_volatile(),
             )
         };
         // A host flash request (`bench_lamp_ticks`) is taken and zeroed
@@ -114,7 +114,7 @@ pub fn __run(cfg: BoardConfig, pre: Precomputed) -> ! {
             unsafe {
                 let table = crate::runtime::statics::SHARED.table.region_ptr();
                 let common = &raw mut (*table).telemetry.common;
-                let tel = &raw mut (*table).telemetry_ext.health.tel_drop_count;
+                let tel = &raw mut (*table).telemetry.health.tel_drop_count;
                 tel.write_volatile(
                     tel.read_volatile()
                         .wrapping_add(tel_drops.wrapping_sub(tel_published)),
@@ -142,7 +142,7 @@ pub fn __run(cfg: BoardConfig, pre: Precomputed) -> ! {
             // writer of this read-only field.
             unsafe {
                 (&raw mut (*crate::runtime::statics::SHARED.table.region_ptr())
-                    .telemetry_ext
+                    .telemetry
                     .health
                     .stack_free_min)
                     .write_volatile(free);

@@ -156,7 +156,7 @@ pub fn seed(shared: &Shared) {
         c.limits.oc_trip_counts = 1800;
         c.limits.oc_trip_ticks = 4;
         c.limits.openloop_zero_brake = true;
-        c.limits.thermal_tau_s = 4;
+        c.thermal.thermal_tau_s = 4;
         c.thermal.cutoff_cc = 10000;
         // 1200 counts over 200 vcounts: 6 counts per vcount
         c.fault_cfg.rail_fold_q8 = 6 << 8;
@@ -168,8 +168,8 @@ pub fn seed(shared: &Shared) {
         c.fault_cfg.sensor_delta_max = 256;
         c.fault_cfg.sensor_bad_count = 4;
         let cal = &mut t.calib;
-        cal.sense.i_window_min_ticks = 100;
-        cal.sense.v_window_min_ticks = 100;
+        cal.timing.i_window_min_ticks = 100;
+        cal.timing.v_window_min_ticks = 100;
         cal.motor.ke_vpc_q412 = 256;
         cal.motor.r_q12 = 8192;
         cal.motor.recip_ke_q610 = 16 << 10;

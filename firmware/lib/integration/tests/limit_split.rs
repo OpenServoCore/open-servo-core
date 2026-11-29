@@ -72,8 +72,8 @@ impl Family {
         let sh = Shared::new();
         seed(&sh);
         sh.table.with_mut(|t| {
-            t.calib.sense.i_window_min_ticks = 64;
-            t.calib.sense.v_window_min_ticks = 64;
+            t.calib.timing.i_window_min_ticks = 64;
+            t.calib.timing.v_window_min_ticks = 64;
             let l = &mut t.config.limits;
             l.current_limit_counts = self.cap;
             l.yield_current_counts = self.yield_current;
@@ -81,9 +81,9 @@ impl Family {
             l.stall_response = response;
             l.stall_time_ticks = ms_ticks(STALL_MS);
             l.collision_trip_counts = u16::MAX;
-            // the budget is not under test here: a 66 s constant
-            l.thermal_tau_s = 66;
             l.openloop_zero_brake = false;
+            // the budget is not under test here: a 66 s constant
+            t.config.thermal.thermal_tau_s = 66;
             t.control.lifecycle.mode = Mode::OpenLoop;
             t.config.fusion.l1_q016 = 8640;
             t.config.fusion.l2_q88 = 3180;
@@ -124,7 +124,7 @@ fn i_lim(sh: &Shared) -> u16 {
 }
 
 fn flags(sh: &Shared) -> u8 {
-    sh.table.with(|t| t.telemetry.limits.limit_flags)
+    sh.table.with(|t| t.telemetry.state.limit_flags)
 }
 
 fn faults(sh: &Shared) -> u8 {

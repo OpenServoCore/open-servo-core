@@ -83,12 +83,12 @@ fn store_bits(sh: &Shared) -> u8 {
 }
 
 fn refused(sh: &Shared) -> u8 {
-    sh.table.with(|t| t.telemetry.mode.refused_modes)
+    sh.table.with(|t| t.telemetry.state.refused_modes)
 }
 
 fn fault(sh: &Shared) -> (u8, u8) {
     sh.table
-        .with(|t| (t.telemetry.common.fault_flags, t.telemetry.mode.fault_code))
+        .with(|t| (t.telemetry.common.fault_flags, t.telemetry.state.fault_code))
 }
 
 fn set(sh: &Shared, f: impl FnOnce(&mut ControlTable)) {

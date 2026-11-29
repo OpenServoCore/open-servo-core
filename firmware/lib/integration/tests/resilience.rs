@@ -11,9 +11,7 @@ use osc_integration::sim::{
 use osc_protocol::wire::{Inst, Opcode, ResultCode, STARVE_HORIZON_BYTE_TIMES};
 use osc_servo_core::BaudRate;
 use osc_servo_core::budget::Frame;
-use osc_servo_core::regions::control::addr::lifecycle::{
-    GOAL_POSITION, GOAL_VELOCITY, TORQUE_ENABLE,
-};
+use osc_servo_core::regions::control::addr::lifecycle::{GOAL_VELOCITY, TORQUE_ENABLE};
 use rstest::rstest;
 use rstest_reuse::apply;
 
@@ -492,7 +490,8 @@ fn zero_payload_write_does_not_trip_rescue() {
     let mut sim = Sim::new(BaudRate::B1000000);
     let s = sim.add_servo(ID5);
 
-    let a = GOAL_POSITION.to_le_bytes();
+    // the two goals, velocity then position, one 8 B span
+    let a = GOAL_VELOCITY.to_le_bytes();
     let w = instruction(ID5, Opcode::Write, 0, &[a[0], a[1], 0, 0, 0, 0, 0, 0, 0, 0]);
     sim.host_send_at(0, &w);
     let frames = sim.run();

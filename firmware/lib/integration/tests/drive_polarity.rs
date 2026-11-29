@@ -105,11 +105,11 @@ impl Servo {
     }
 
     fn code(&self) -> u8 {
-        self.sh.table.with(|t| t.telemetry.mode.fault_code)
+        self.sh.table.with(|t| t.telemetry.state.fault_code)
     }
 
     fn limit_flags(&self) -> u8 {
-        self.sh.table.with(|t| t.telemetry.limits.limit_flags)
+        self.sh.table.with(|t| t.telemetry.state.limit_flags)
     }
 
     fn fault_flags(&self) -> u8 {

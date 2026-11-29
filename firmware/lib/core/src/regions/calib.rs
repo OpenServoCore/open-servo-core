@@ -13,27 +13,20 @@ pub struct CalibPot {
 }
 
 /// Sense-chain primitives the host converts raw counts with (protocol sec
-/// 5.5): divider legs in ohms, amplifier gain x1000. `vdd_mv` is the
-/// host-measured VDD at the chip pin -- the v006 ADC reference is VDD itself.
-/// `tick_hz` is stamped at install from the same chip constant that programs
-/// TIM1; the window floors are board data in TIM1 ticks.
-#[repr(C)]
-#[derive(Copy, Clone, Block)]
+/// 5.5), as the board states them: divider legs in ohms, amplifier gain
+/// x1000. `vdd_mv` is the board's VDD at the chip pin - the v006 ADC
+/// reference is VDD itself. `tick_hz` is stamped at install from the same
+/// chip constant that programs TIM1; the window floors are board data in
+/// TIM1 ticks. `seed_calib_sense` stamps each word into its CALIB block.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CalibSense {
-    #[ct_field(access = ro)]
     pub shunt_r_mohm: u16,
-    #[ct_field(access = ro)]
     pub shunt_gain_milli: u16,
-    #[ct_field(access = ro)]
     pub vmotor_div_top_ohm: u16,
-    #[ct_field(access = ro)]
     pub vmotor_div_bot_ohm: u16,
     pub vdd_mv: u16,
-    #[ct_field(access = ro)]
     pub tick_hz: u16,
-    #[ct_field(access = ro)]
     pub i_window_min_ticks: u16,
-    #[ct_field(access = ro)]
     pub v_window_min_ticks: u16,
 }
 
@@ -65,30 +58,29 @@ pub struct CalibSense {
 /// per vcount, Q0.16, which the shunt's drive-window sample reads times
 /// `(1 - D) x V_bus` on top of the winding's current. 0 turns it off, as
 /// does a value over `g x r_q12 <= 2^25` or an unidentified winding.
+///
+/// `ke_uvs_per_rad` (Ke as the host states it) and `fric_breakaway_counts`
+/// (the breakaway friction, ccounts) are the identification's record,
+/// which the firmware never reads: they sit beside the words it does, so
+/// Ke and friction each read as one group.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct CalibMotor {
     pub r_q12: u16,
+    pub ke_uvs_per_rad: u16,
+    pub ke_vpc_q412: u16,
     pub recip_ke_q610: u16,
     pub b_i_q313: u16,
     pub fric_fc_counts: u16,
     pub fric_fv_q016: u16,
-    pub ke_vpc_q412: u16,
+    pub fric_breakaway_counts: u16,
     #[ct_field(le = &addr::motor::R_Q12)]
     pub r_brush_q12: u16,
     pub brush_cps: u16,
     pub g_window_q016: u16,
+    /// Ends the kernel's span on a word.
     #[ct_field(skip)]
     pub _rsvd_align: u16,
-}
-
-/// The identification record firmware never reads: Ke as the host states
-/// it and the breakaway friction, ccounts.
-#[repr(C)]
-#[derive(Copy, Clone, Block)]
-pub struct CalibMotorExt {
-    pub ke_uvs_per_rad: u16,
-    pub fric_breakaway_counts: u16,
 }
 
 /// Count<->angle scale and gearing, pure host-facing metadata: firmware never
@@ -104,35 +96,25 @@ pub struct CalibKinematics {
     pub gear_ratio_centi: u16,
 }
 
-/// Supply-sense and thermistor board data (protocol sec 5.5): the direct
-/// rail divider legs, the NTC pull-up / R25 / beta, the nominal
-/// motor-terminal divider bias (the boot-measured value publishes in
-/// telemetry), and the VDD divider that makes that bias: terminal leg
-/// current moves the bias node under drive, and a host reading one terminal
-/// absolutely corrects for it from these legs. RO: install re-stamps every
-/// board fact after the overlay.
-#[repr(C)]
-#[derive(Copy, Clone, Block)]
+/// Supply-sense and thermistor board data (protocol sec 5.5), as the board
+/// states them: the direct rail divider legs, the NTC pull-up / R25 /
+/// beta, the nominal motor-terminal divider bias (the boot-measured value
+/// publishes in telemetry), and the VDD divider that makes that bias:
+/// terminal leg current moves the bias node under drive, and a host reading
+/// one terminal absolutely corrects for it from these legs.
+/// `seed_calib_sense` stamps each word into its CALIB block.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CalibSenseExt {
-    #[ct_field(access = ro)]
     pub vbus_div_top_ohm: u16,
-    #[ct_field(access = ro)]
     pub vbus_div_bot_ohm: u16,
-    #[ct_field(access = ro)]
     pub ntc_pullup_ohm: u16,
-    #[ct_field(access = ro)]
     pub ntc_r25_ohm: u16,
-    #[ct_field(access = ro)]
     pub ntc_beta: u16,
-    #[ct_field(access = ro)]
     pub vmotor_bias_nom_counts: u16,
     /// Supply connector -> VSYS drop across the input Schottky at rest, mV,
     /// so a host can estimate the pack voltage from `vbus_raw`.
-    #[ct_field(access = ro)]
     pub rail_drop_mv: u16,
-    #[ct_field(access = ro)]
     pub vmotor_bias_top_ohm: u16,
-    #[ct_field(access = ro)]
     pub vmotor_bias_bot_ohm: u16,
 }
 
@@ -155,16 +137,6 @@ pub struct CalibThermal {
     pub ntc_t_ref_cc: i16,
     pub ntc_k1_q88: i16,
     pub ntc_k2_q24: u16,
-}
-
-/// TIM1's period in compare counts, stamped at install from the constant
-/// that programs it: the full scale of TEL `duty` (sec 5.6) and of the
-/// window floors.
-#[repr(C)]
-#[derive(Copy, Clone, Block)]
-pub struct CalibPwm {
-    #[ct_field(access = ro)]
-    pub pwm_period_ticks: u16,
 }
 
 /// The gear train's material, host-written by cal for hosts to pick limits
@@ -230,26 +202,100 @@ pub struct Characterization {
 /// The settle table's words in CALIB.
 pub const SETTLE_WORDS: usize = 24;
 
-/// The board facts a host takes off the servo that no other register holds
-/// (protocol sec 5.5): the bridge's shortest pulse, the settle table (0 past
-/// its last band), the protection defaults CONFIG is seeded from, and the
-/// stage 1 characterization. Stamped at install after the calib overlay;
-/// the firmware never reads the block.
+/// The board's NTC (protocol sec 5.5): its pull-up, R25 and beta.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
-pub struct CalibBoard {
+pub struct CalibNtc {
     #[ct_field(access = ro)]
-    pub bridge_min_ticks: u16,
+    pub ntc_pullup_ohm: u16,
     #[ct_field(access = ro)]
-    pub i_settle_start_ticks: u16,
+    pub ntc_r25_ohm: u16,
     #[ct_field(access = ro)]
-    pub i_settle_q15: [u16; SETTLE_WORDS],
+    pub ntc_beta: u16,
+}
+
+/// The board's supply (protocol sec 5.5): VDD at the chip pin, the input
+/// drop at rest, and the source a stall may sag the rail through.
+#[repr(C)]
+#[derive(Copy, Clone, Block)]
+pub struct CalibSupply {
+    #[ct_field(access = ro)]
+    pub vdd_mv: u16,
+    /// Supply connector -> VSYS drop across the input Schottky at rest, mV,
+    /// so a host can estimate the pack voltage from `vbus_raw`.
+    #[ct_field(access = ro)]
+    pub rail_drop_mv: u16,
+    #[ct_field(access = ro)]
+    pub rail_source_mohm: u16,
+}
+
+/// The board's current sense (protocol sec 5.5): the shunt, the amplifier
+/// gain x1000, and the overcurrent trip CONFIG is seeded from.
+#[repr(C)]
+#[derive(Copy, Clone, Block)]
+pub struct CalibCurrentSense {
+    #[ct_field(access = ro)]
+    pub shunt_r_mohm: u16,
+    #[ct_field(access = ro)]
+    pub shunt_gain_milli: u16,
     #[ct_field(access = ro)]
     pub oc_trip_ma: u16,
     #[ct_field(access = ro)]
     pub oc_trip_us: u16,
+}
+
+/// The board's voltage sense (protocol sec 5.5): the rail and terminal
+/// divider legs, the VDD divider that biases the terminals and the bias it
+/// makes nominally (the boot-measured value publishes in telemetry).
+#[repr(C)]
+#[derive(Copy, Clone, Block)]
+pub struct CalibVoltageSense {
     #[ct_field(access = ro)]
-    pub rail_source_mohm: u16,
+    pub vbus_div_top_ohm: u16,
+    #[ct_field(access = ro)]
+    pub vbus_div_bot_ohm: u16,
+    #[ct_field(access = ro)]
+    pub vmotor_div_top_ohm: u16,
+    #[ct_field(access = ro)]
+    pub vmotor_div_bot_ohm: u16,
+    #[ct_field(access = ro)]
+    pub vmotor_bias_top_ohm: u16,
+    #[ct_field(access = ro)]
+    pub vmotor_bias_bot_ohm: u16,
+    #[ct_field(access = ro)]
+    pub vmotor_bias_nom_counts: u16,
+}
+
+/// The board's timing (protocol sec 5.5): the kernel rate and TIM1's period
+/// in compare counts, both stamped from the constant that programs TIM1
+/// (the period is the full scale of TEL `duty`, sec 5.6, and of the window
+/// floors), the bridge's shortest pulse, and the window floors in TIM1
+/// ticks.
+#[repr(C)]
+#[derive(Copy, Clone, Block)]
+pub struct CalibTiming {
+    #[ct_field(access = ro)]
+    pub tick_hz: u16,
+    #[ct_field(access = ro)]
+    pub pwm_period_ticks: u16,
+    #[ct_field(access = ro)]
+    pub bridge_min_ticks: u16,
+    #[ct_field(access = ro)]
+    pub i_window_min_ticks: u16,
+    #[ct_field(access = ro)]
+    pub v_window_min_ticks: u16,
+}
+
+/// The board's settle table (0 past its last band) and its stage 1
+/// characterization (protocol sec 5.5), published for the host; the
+/// firmware reads none of it.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Block)]
+pub struct CalibCharacterization {
+    #[ct_field(access = ro)]
+    pub i_settle_start_ticks: u16,
+    #[ct_field(access = ro)]
+    pub i_settle_q15: [u16; SETTLE_WORDS],
     #[ct_field(access = ro)]
     pub window_scale_q15: u16,
     #[ct_field(access = ro)]
@@ -266,6 +312,20 @@ pub struct CalibBoard {
     pub off_lag_q4: u16,
     #[ct_field(access = ro)]
     pub shunt_settle_q4: u16,
+}
+
+/// The board facts a host takes off the servo that no other register holds
+/// (protocol sec 5.5): the bridge's shortest pulse, the protection defaults
+/// CONFIG is seeded from, the settle table and the stage 1
+/// characterization. Stamped at install after the calib overlay, each into
+/// its CALIB block; the firmware never reads them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CalibBoard {
+    pub bridge_min_ticks: u16,
+    pub oc_trip_ma: u16,
+    pub oc_trip_us: u16,
+    pub rail_source_mohm: u16,
+    pub characterization: CalibCharacterization,
 }
 
 impl CalibBoard {
@@ -285,19 +345,21 @@ impl CalibBoard {
         }
         Self {
             bridge_min_ticks,
-            i_settle_start_ticks: settle.start_ticks,
-            i_settle_q15,
             oc_trip_ma: protection.oc_trip_ma,
             oc_trip_us: protection.oc_trip_us,
             rail_source_mohm: protection.rail_source_mohm as u16,
-            window_scale_q15: ch.window_scale_q15,
-            terminal_offset_q4: ch.terminal_offset_q4,
-            brake_loop_mohm: ch.brake_loop_mohm,
-            crest_sample_ticks: ch.crest_sample_ticks,
-            shunt_on_lag_q4: ch.shunt_on_lag_q4,
-            tap_on_lag_q4: ch.tap_on_lag_q4,
-            off_lag_q4: ch.off_lag_q4,
-            shunt_settle_q4: ch.shunt_settle_q4,
+            characterization: CalibCharacterization {
+                i_settle_start_ticks: settle.start_ticks,
+                i_settle_q15,
+                window_scale_q15: ch.window_scale_q15,
+                terminal_offset_q4: ch.terminal_offset_q4,
+                brake_loop_mohm: ch.brake_loop_mohm,
+                crest_sample_ticks: ch.crest_sample_ticks,
+                shunt_on_lag_q4: ch.shunt_on_lag_q4,
+                tap_on_lag_q4: ch.tap_on_lag_q4,
+                off_lag_q4: ch.off_lag_q4,
+                shunt_settle_q4: ch.shunt_settle_q4,
+            },
         }
     }
 
@@ -366,16 +428,17 @@ impl CalibBoard {
 pub struct CalibRegs {
     pub motor: CalibMotor,
     pub thermal: CalibThermal,
-    pub motor_ext: CalibMotorExt,
     pub pot: CalibPot,
     pub kinematics: CalibKinematics,
-    pub sense: CalibSense,
-    pub sense_ext: CalibSenseExt,
-    pub pwm: CalibPwm,
     pub gear: CalibGear,
     pub adc: CalibAdc,
     pub ntc_site: CalibNtcSite,
-    pub board: CalibBoard,
+    pub ntc: CalibNtc,
+    pub supply: CalibSupply,
+    pub current_sense: CalibCurrentSense,
+    pub voltage_sense: CalibVoltageSense,
+    pub timing: CalibTiming,
+    pub characterization: CalibCharacterization,
     #[ct_section(skip)]
     pub _rsvd_tail: [u8; 82],
 }
@@ -431,13 +494,14 @@ mod tests {
     fn the_block_holds_the_boards_words_and_zeros_past_the_settle_table() {
         let b = CalibBoard::from_board(27, &SETTLE, &TEST_PROTECTION, &STAGE_1);
         assert_eq!(b.bridge_min_ticks, 27);
-        assert_eq!(b.i_settle_start_ticks, 40);
-        assert_eq!(b.i_settle_q15[..21], *SETTLE.q15);
-        assert_eq!(b.i_settle_q15[21..], [0; 3]);
         assert_eq!(
             (b.oc_trip_ma, b.oc_trip_us, b.rail_source_mohm),
             (2200, 400, 800)
         );
+        let b = b.characterization;
+        assert_eq!(b.i_settle_start_ticks, 40);
+        assert_eq!(b.i_settle_q15[..21], *SETTLE.q15);
+        assert_eq!(b.i_settle_q15[21..], [0; 3]);
         assert_eq!(
             [
                 b.window_scale_q15,

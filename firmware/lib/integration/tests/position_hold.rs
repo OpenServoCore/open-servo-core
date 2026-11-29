@@ -346,7 +346,7 @@ fn hold_never_trips_the_stall_detector() {
         s.tick();
         let (flags, faults) = s.sh.table.with(|t| {
             (
-                t.telemetry.limits.limit_flags,
+                t.telemetry.state.limit_flags,
                 t.telemetry.common.fault_flags,
             )
         });

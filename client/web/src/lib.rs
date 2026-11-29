@@ -183,7 +183,7 @@ mod tests {
     /// offsets, signed where the descriptor says.
     #[test]
     fn tel_columns_follow_the_chunks() {
-        let d = Descriptor::parse(include_str!("../../../descriptors/osc-servo/0.1.json")).unwrap();
+        let d = Descriptor::parse(include_str!("../../../descriptors/osc-servo/0.2.json")).unwrap();
         let tick = d.field("duty_ticks").unwrap().addr;
         let vbus = d.field("vbus_counts").unwrap().addr;
         let chunks = [
@@ -196,12 +196,13 @@ mod tests {
             .into_iter()
             .map(|c| (c.name, c.offset, c.signed))
             .collect();
+        // table order: the estimates sit ahead of the tick block
         let want = [
+            ("vbus_counts", 8, false),
             ("duty_ticks", 0, true),
             ("current_trough", 2, false),
             ("i_tick_counts", 4, true),
             ("vdiff_counts", 6, true),
-            ("vbus_counts", 8, false),
         ];
         assert_eq!(cols.len(), want.len());
         for (got, (name, offset, signed)) in cols.iter().zip(want) {

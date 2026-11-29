@@ -22,18 +22,16 @@ impl Medium {
             (&raw mut (*e).vbus_counts).write_volatile(self.vbus.vbus_counts());
             (&raw mut (*e).omega_bemf_cps)
                 .write_volatile(bemf::omega_cps_i16(self.omega_bemf.unwrap_or(0)));
-            let md = &raw mut (*p).telemetry.mode;
-            (&raw mut (*md).mode_active).write_volatile(self.ctl.life.mode as u8);
-            (&raw mut (*md).fault_code).write_volatile(faults.code());
-            (&raw mut (*md).omega_hat_src).write_volatile(self.omega_bemf.is_some() as u8);
+            let st = &raw mut (*p).telemetry.state;
+            (&raw mut (*st).mode_active).write_volatile(self.ctl.life.mode as u8);
+            (&raw mut (*st).fault_code).write_volatile(faults.code());
+            (&raw mut (*e).omega_hat_src).write_volatile(self.omega_bemf.is_some() as u8);
             (&raw mut (*p).telemetry.common.fault_flags).write_volatile(faults.mask());
-            (&raw mut (*p).telemetry.limits.limit_flags).write_volatile(self.limit_flags);
-            let th = &raw mut (*p).telemetry_ext.therm;
-            (&raw mut (*th).t_ntc_cc).write_volatile(self.thermal.t_ntc_cc());
-            (&raw mut (*th).therm_flags).write_volatile(self.thermal.flags());
+            (&raw mut (*st).limit_flags).write_volatile(self.limit_flags);
+            (&raw mut (*e).t_ntc_cc).write_volatile(self.thermal.t_ntc_cc());
+            (&raw mut (*e).therm_flags).write_volatile(self.thermal.flags());
             #[cfg(feature = "loop-margin")]
-            (&raw mut (*p).telemetry_ext.inject.bench_omega_ref_q16)
-                .write_volatile(self.omega_ref_q16);
+            (&raw mut (*p).telemetry.inject.bench_omega_ref_q16).write_volatile(self.omega_ref_q16);
         }
     }
 }

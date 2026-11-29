@@ -83,13 +83,13 @@ impl Hold {
     }
 
     fn code(&self) -> u8 {
-        self.sh.table.with(|t| t.telemetry.mode.fault_code)
+        self.sh.table.with(|t| t.telemetry.state.fault_code)
     }
 
     fn yielded(&self) -> bool {
         self.sh
             .table
-            .with(|t| t.telemetry.limits.limit_flags & flag::YIELD != 0)
+            .with(|t| t.telemetry.state.limit_flags & flag::YIELD != 0)
     }
 
     fn i_lim(&self) -> u16 {

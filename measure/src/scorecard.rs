@@ -649,7 +649,6 @@ mod tests {
                 speed_ceiling_cps: 8050,
                 velocity_limit_cps: 4025,
                 accel_limit_q88: 10305,
-                _rsvd_align: 0,
             },
             soft: ConfigPosSoft {
                 pos_min_soft_counts: 314,

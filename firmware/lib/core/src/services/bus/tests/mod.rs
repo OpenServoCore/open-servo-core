@@ -155,8 +155,8 @@ fn enable_torque(shared: &Shared) {
 fn ping_replies_model_and_firmware() {
     let shared = Shared::new();
     shared.table.with_mut(|t| {
-        t.config.common.model_number = 0x1234;
-        t.config.common.firmware_version = 0x7856;
+        t.identity.common.model_number = 0x1234;
+        t.identity.common.firmware_version = 0x7856;
     });
     let mut staged = StagedWrites::new();
     let reply = go(&shared, &mut staged, Request::Ping, true);
@@ -180,7 +180,7 @@ fn read_returns_table_slice() {
     let shared = Shared::new();
     shared
         .table
-        .with_mut(|t| t.config.common.model_number = 0xABCD);
+        .with_mut(|t| t.identity.common.model_number = 0xABCD);
     let mut staged = StagedWrites::new();
     let reply = go(
         &shared,
@@ -275,7 +275,7 @@ use crate::regions::profile::span_word;
 fn seed_profile_slot0(shared: &Shared) {
     use crate::regions::config::addr::common::ID;
     shared.table.with_mut(|t| {
-        t.config.common.model_number = 0xABCD;
+        t.identity.common.model_number = 0xABCD;
         t.config.common.id = 7;
         t.profile.slots.profile_words[0] = span_word(0, 2);
         t.profile.slots.profile_words[1] = span_word(ID, 1);
@@ -297,7 +297,7 @@ fn profile_read_gathers_spans_in_order() {
 fn profile_read_skips_disabled_words() {
     let shared = Shared::new();
     shared.table.with_mut(|t| {
-        t.config.common.model_number = 0xABCD;
+        t.identity.common.model_number = 0xABCD;
         // Hole at word 0 and word 2: disabled words are skipped, not
         // terminators (sec 5.2).
         t.profile.slots.profile_words[1] = span_word(0, 1);
@@ -773,6 +773,76 @@ fn table_crc(shared: &Shared) -> u32 {
         }
     });
     crc as u32
+}
+
+/// Every writable field of the table, written its own bytes back, one
+/// write each: UNSAVED is set by the writes inside the saved run, CONFIG,
+/// CALIB and PROFILE (`0x150..0x300`), and by no other.
+#[test]
+fn a_write_sets_unsaved_exactly_inside_the_saved_run() {
+    use crate::ControlTable;
+    use control_table::RegisterFile;
+    let shared = Shared::new();
+    shared.table.seed_config_defaults(
+        &crate::ConfigDefaults {
+            pos_min_phys_counts: 100,
+            pos_max_phys_counts: 4000,
+            id: 1,
+            ..Default::default()
+        },
+        &crate::ProtectionSeed::from_chain(
+            &crate::regions::config::TEST_PROTECTION,
+            60,
+            14_884,
+            3300,
+            6_400,
+            1_600,
+        ),
+    );
+    shared.table.with_mut(|t| {
+        t.calib.pot.raw_min = 100;
+        t.calib.pot.raw_max = 4000;
+        t.control.lifecycle.goal_position = 2000;
+    });
+    let mut staged = StagedWrites::new();
+    let (mut inside, mut outside) = (0, 0);
+    for f in ControlTable::FIELDS.iter().filter(|f| f.writable) {
+        shared
+            .table
+            .with_mut(|t| t.telemetry.common.status_flags &= !STATUS_FLAG_UNSAVED);
+        let held = RegisterFile::read(&shared.table, f.addr, f.width)
+            .unwrap()
+            .to_vec();
+        let reply = go(&shared, &mut staged, write(f.addr, &held, false), true);
+        assert_eq!(reply.last().result, ResultCode::Ok, "{}", f.name);
+        let saved = (0x150..0x300).contains(&f.addr);
+        inside += saved as u32;
+        outside += !saved as u32;
+        assert_eq!(dirty(&shared) != 0, saved, "{} at {:#05x}", f.name, f.addr);
+    }
+    assert!(
+        inside > 60 && outside > 20,
+        "{inside} saved, {outside} live"
+    );
+}
+
+/// `vdd_mv` is a read-only board fact: a write is refused and changes
+/// nothing.
+#[test]
+fn a_write_to_vdd_mv_is_refused() {
+    use crate::regions::calib::addr::supply::VDD_MV;
+    let shared = Shared::new();
+    shared.table.with_mut(|t| t.calib.supply.vdd_mv = 3300);
+    let mut staged = StagedWrites::new();
+    let reply = go(
+        &shared,
+        &mut staged,
+        write(VDD_MV, &3000u16.to_le_bytes(), false),
+        true,
+    );
+    assert_eq!(reply.last().result, ResultCode::Access);
+    assert_eq!(shared.table.with(|t| t.calib.supply.vdd_mv), 3300);
+    assert_eq!(dirty(&shared), 0);
 }
 
 fn write_at(shared: &Shared, staged: &mut StagedWrites, addr: u16, data: &[u8]) {
@@ -1680,10 +1750,10 @@ fn permit_write_bumps_the_generation_only_when_set() {
     go(write(GOAL_DUTY, &[0, 0], false));
     assert_eq!(shared.permit_gen(), 2, "a span that misses the byte");
 
-    // one span over torque and permit judges the committed pair
-    go(write(TORQUE_ENABLE, &[1, 1], false));
+    // one span over torque, mode and permit judges the committed pair
+    go(write(TORQUE_ENABLE, &[1, 0, 1], false));
     assert_eq!(shared.permit_gen(), 3);
-    go(write(TORQUE_ENABLE, &[0, 1], false));
+    go(write(TORQUE_ENABLE, &[0, 0, 1], false));
     assert_eq!(shared.permit_gen(), 3, "torque off in the same span");
 
     // a held permit grants at its COMMIT, not at the staging

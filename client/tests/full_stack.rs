@@ -31,19 +31,20 @@ use osc_protocol::table;
 use osc_protocol::tel::{Chunk, Chunks};
 use osc_protocol::wire::{DEFAULT_RESPONSE_DEADLINE_US, UID_LEN};
 use osc_servo_core::estimator::thermal::{UNSET_CC, flag};
+use osc_servo_core::regions::calib::addr::current_sense::SHUNT_R_MOHM;
 use osc_servo_core::regions::calib::addr::kinematics::{ANGLE_MAX_CDEG, GEAR_RATIO_CENTI};
 use osc_servo_core::regions::calib::addr::pot::RAW_MAX;
-use osc_servo_core::regions::calib::addr::sense::SHUNT_R_MOHM;
-use osc_servo_core::regions::config::addr::limits::{CURRENT_LIMIT_COUNTS, THERMAL_TAU_S};
+use osc_servo_core::regions::config::addr::limits::CURRENT_LIMIT_COUNTS;
 use osc_servo_core::regions::config::addr::loop_position::{SPEED_CEILING_CPS, VELOCITY_LIMIT_CPS};
 use osc_servo_core::regions::config::addr::pos_soft::POS_MAX_SOFT_COUNTS;
+use osc_servo_core::regions::config::addr::thermal::THERMAL_TAU_S;
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_VELOCITY;
 use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::estimates::{
     I_LIM_COUNTS, T_WINDING_CC, VBUS_COUNTS,
 };
+use osc_servo_core::regions::telemetry::addr::estimates::{T_NTC_CC, THERM_FLAGS};
 use osc_servo_core::regions::telemetry::addr::tick::DUTY_TICKS as TICK;
-use osc_servo_core::regions::telemetry_ext::addr::therm::{T_NTC_CC, THERM_FLAGS};
 
 /// Slot 0 of the profile region (protocol sec 5.2 pin).
 const PROFILE_SLOT0: u16 = table::PROFILE_START;
@@ -1252,9 +1253,9 @@ fn reconnect_returns_the_bus_to_osc() {
 fn identity_decodes_the_config_front() {
     let mut c = fleet(&[5]);
     let fw = c.pipe_mut().sim_mut().servo_table_mut(0, |t| {
-        t.config.common.hardware_revision = 3;
-        t.config.common.capability_flags = 0x8000_0001;
-        t.config.common.firmware_version
+        t.identity.common.hardware_revision = 3;
+        t.identity.common.capability_flags = 0x8000_0001;
+        t.identity.common.firmware_version
     });
     let got = c.identity(Id::new(5)).expect("identity");
     assert_eq!(
@@ -1321,6 +1322,8 @@ fn deadline_sync_writes_a_differing_servo_once() {
     c.pipe_mut()
         .sim_mut()
         .servo_table_mut(0, |t| t.config.common.response_deadline_us = 400);
+    // the session knows the servo's layout already
+    c.ping(Id::new(5)).expect("ping");
     let before = c.pipe_mut().sim_mut().dispatched(0);
     let rewritten = c
         .sync_response_deadline(&[Id::new(5)], DEFAULT_RESPONSE_DEADLINE_US)
@@ -1341,6 +1344,8 @@ fn deadline_sync_writes_a_differing_servo_once() {
 #[test]
 fn deadline_sync_leaves_a_matching_servo_clean() {
     let mut c = fleet(&[5]);
+    // the session knows the servo's layout already
+    c.ping(Id::new(5)).expect("ping");
     let before = c.pipe_mut().sim_mut().dispatched(0);
     let rewritten = c
         .sync_response_deadline(&[Id::new(5)], DEFAULT_RESPONSE_DEADLINE_US)
@@ -1372,11 +1377,81 @@ fn deadline_sync_sets_the_engine_mirror_with_no_servo_listed() {
     assert!(timeout_us(&mut c) >= STRETCHED_US as u64);
 }
 
+/// Against a servo of another table layout (a 0.1 servo for this 0.2
+/// host), every protocol block call returns the update error after one
+/// PING, and a fleet baud move refuses the lot: the wire carries PINGs and
+/// identity reads only, and every servo still answers at the old rate.
+#[test]
+fn a_servo_of_another_minor_gets_no_block_read() {
+    use osc_protocol::version::pack_version;
+    let (new, old) = (Id::new(6), Id::new(5));
+    let mut c = fleet(&[5, 6]);
+    let fw = pack_version(0, 1, 2);
+    c.pipe_mut()
+        .sim_mut()
+        .servo_table_mut(0, |t| t.identity.common.firmware_version = fw);
+    let d = Descriptor::parse(DESCRIPTOR).expect("descriptor");
+    c.pipe_mut().take_frames();
+    let other = |r: Result<(), Error>| matches!(r, Err(Error::Layout { fw: f }) if f == fw);
+    assert!(other(c.health(old).map(drop)), "health");
+    assert!(other(c.clear_counters(old)), "clear_counters");
+    assert!(other(c.store_state(old, &d).map(drop)), "store_state");
+    assert!(
+        other(
+            c.sync_response_deadline(&[old], DEFAULT_RESPONSE_DEADLINE_US)
+                .map(drop)
+        ),
+        "sync_response_deadline"
+    );
+    assert!(
+        other(c.set_baud(&[new, old], BaudRate::B3000000).map(drop)),
+        "set_baud"
+    );
+    assert!(
+        other(c.cal_verify(&[old], 2, 100, 4).map(drop)),
+        "cal_verify"
+    );
+    assert_eq!(c.identity(old).expect("identity").fw, fw);
+    let frames = c.pipe_mut().take_frames();
+    let sent: Vec<(u8, Option<Opcode>, u16, u16)> = frames
+        .iter()
+        .filter(|f| matches!(f.from, Source::Host))
+        .map(|f| {
+            let b = &f.bytes;
+            let u16_at = |i: usize| {
+                b.get(i..i + 2)
+                    .map_or(0, |w| u16::from_le_bytes([w[0], w[1]]))
+            };
+            (b[1], Inst(b[3]).opcode(), u16_at(4), u16_at(6))
+        })
+        .collect();
+    let pings = |id: Id| {
+        sent.iter()
+            .filter(|s| s.0 == id.as_byte() && s.1 == Some(Opcode::Ping))
+            .count()
+    };
+    assert_eq!((pings(old), pings(new)), (1, 1), "one PING an id: {sent:?}");
+    for (id, op, addr, count) in &sent {
+        match op {
+            Some(Opcode::Ping) => {}
+            Some(Opcode::Read) => assert!(
+                addr + count <= table::IDENTITY_END,
+                "id {id} read {addr:#05x}+{count}"
+            ),
+            other => panic!("id {id} was sent {other:?}"),
+        }
+    }
+    // nothing moved: both still answer at 1M
+    assert!(c.ping(new).is_ok());
+    assert!(c.ping(old).is_ok());
+    assert!(c.health(new).is_ok(), "a servo of this layout is served");
+}
+
 // --- stored state, refused modes and the unsaved bit ---
 
 /// The checked-in descriptor: the register names the stored-state helpers
 /// resolve.
-const DESCRIPTOR: &str = include_str!("../../descriptors/osc-servo/0.1.json");
+const DESCRIPTOR: &str = include_str!("../../descriptors/osc-servo/0.2.json");
 /// The kernel's latched config fault (`kernel/phases/loops/faults.rs` BIT_CONFIG).
 const BIT_CONFIG: u8 = 1 << 6;
 /// A never-saved servo: both images on their defaults.
@@ -1539,7 +1614,7 @@ fn virgin_servo_commit_sequence_reads_unsaved_until_save() {
     // fake adapter runs no kernel): the operator line is the refusal's
     c.pipe_mut().sim_mut().servo_table_mut(0, |t| {
         t.telemetry.common.fault_flags = BIT_CONFIG;
-        t.telemetry.mode.fault_code = fault::CONFIG;
+        t.telemetry.state.fault_code = fault::CONFIG;
     });
     let s = c.store_state(id, &d).expect("store state");
     assert_eq!(fault::name(s.fault_code), Some("config"));

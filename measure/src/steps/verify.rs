@@ -625,7 +625,6 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>) -> Result<Before, Refused> {
             speed_ceiling_cps: ceiling_u,
             velocity_limit_cps: if v == 0 { ceiling_u } else { v.min(ceiling_u) },
             accel_limit_q88: n("accel_limit_q88")? as u16,
-            _rsvd_align: 0,
         },
         soft: held,
         medium_hz: tick_hz / 10.0,

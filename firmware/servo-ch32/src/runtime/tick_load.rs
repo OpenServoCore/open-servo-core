@@ -73,7 +73,7 @@ impl Window {
         // stored only on a change, so a host clear races a store only when
         // one is due.
         unsafe {
-            let h = &raw mut (*shared.table.region_ptr()).telemetry_ext.health;
+            let h = &raw mut (*shared.table.region_ptr()).telemetry.health;
             if let Some(mean) = self.mean_q15 {
                 (&raw mut (*h).tick_load_mean_q15).write_volatile(mean);
             }
@@ -370,14 +370,14 @@ mod tests {
     fn a_window_adds_its_counts_and_stores_a_carried_mean() {
         let shared = Shared::new();
         shared.table.with_mut(|t| {
-            let h = &mut t.telemetry_ext.health;
+            let h = &mut t.telemetry.health;
             h.tick_over_count = 3;
             h.tick_lost_count = u16::MAX;
             h.tick_load_mean_q15 = 7;
         });
         let health = |s: &Shared| {
             s.table.with(|t| {
-                let h = &t.telemetry_ext.health;
+                let h = &t.telemetry.health;
                 (h.tick_over_count, h.tick_lost_count, h.tick_load_mean_q15)
             })
         };

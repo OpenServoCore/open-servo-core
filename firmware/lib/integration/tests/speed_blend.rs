@@ -79,7 +79,7 @@ fn cruise(asked: i32, r_q12: u16, seed: u64) -> Cruise {
         }
         periods += 1;
         sh.table.with(|t| {
-            if t.telemetry.mode.omega_hat_src != 0 {
+            if t.telemetry.estimates.omega_hat_src != 0 {
                 fed += 1;
                 boxcar += t.telemetry.estimates.omega_bemf_cps as f64;
             }

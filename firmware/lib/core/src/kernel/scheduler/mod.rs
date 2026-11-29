@@ -150,10 +150,9 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         let p = shared.table.region_ptr();
         // SAFETY: sole-telemetry-writer contract (type doc); volatile stores.
         unsafe {
-            (&raw mut (*p).telemetry_ext.limits_ext.window_v_floor_q15)
-                .write_volatile(self.cfg.v_floor_q15);
+            (&raw mut (*p).telemetry.refs.window_v_floor_q15).write_volatile(self.cfg.v_floor_q15);
             #[cfg(not(feature = "experiment"))]
-            (&raw mut (*p).telemetry.mode.refused_modes).write_volatile(self.cfg.belt);
+            (&raw mut (*p).telemetry.state.refused_modes).write_volatile(self.cfg.belt);
         }
     }
 
@@ -167,7 +166,7 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         let p = shared.table.region_ptr();
         // SAFETY: sole-telemetry-writer contract (type doc); volatile store.
         unsafe {
-            (&raw mut (*p).telemetry.limits.window_floor_q15).write_volatile(self.cfg.ol_floor_q15);
+            (&raw mut (*p).telemetry.refs.window_floor_q15).write_volatile(self.cfg.ol_floor_q15);
         }
         self.take_config(shared);
         #[cfg(not(feature = "experiment"))]
@@ -324,7 +323,7 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         // SAFETY: sole-telemetry-writer contract (type doc): the tick;
         // volatile stores.
         unsafe {
-            (&raw mut (*p).telemetry.mode.fault_code).write_volatile(self.faults.code());
+            (&raw mut (*p).telemetry.state.fault_code).write_volatile(self.faults.code());
             (&raw mut (*p).telemetry.common.fault_flags).write_volatile(self.faults.mask());
         }
     }

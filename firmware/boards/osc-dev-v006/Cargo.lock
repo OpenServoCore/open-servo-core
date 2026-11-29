@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "osc-servo-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "bbqueue",
  "bitflags 2.11.1",

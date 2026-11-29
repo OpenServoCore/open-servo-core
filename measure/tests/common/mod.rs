@@ -23,7 +23,9 @@ use serde::de::DeserializeOwned;
 
 pub const ID: Id = Id::new(1);
 /// CONTROL's first address: below it are CONFIG and CALIB, what a set holds.
-pub const CONTROL: u16 = osc_servo_core::regions::CONTROL_BASE_ADDR;
+/// CONFIG and CALIB, adjacent: the settings a set installs.
+pub const SAVED: std::ops::Range<u16> =
+    osc_servo_core::regions::CONFIG_BASE_ADDR..osc_servo_core::regions::PROFILE_BASE_ADDR;
 const OSC_EXCHANGE: u8 = 0x20;
 
 pub fn path(rel: &str) -> PathBuf {
@@ -49,7 +51,7 @@ pub fn board() -> Board {
 }
 
 pub fn descriptor() -> Descriptor {
-    Descriptor::parse(&text("../descriptors/osc-servo/0.1.json")).expect("descriptor")
+    Descriptor::parse(&text("../descriptors/osc-servo/0.2.json")).expect("descriptor")
 }
 
 pub fn record() -> SetFile {
@@ -239,11 +241,12 @@ impl Pipe for Spy {
     }
 }
 
-pub fn writes_below(log: &Log, end: u16) -> Vec<(u16, u16)> {
+/// The writes that land in CONFIG and CALIB.
+pub fn saved_writes(log: &Log) -> Vec<(u16, u16)> {
     log.borrow()
         .iter()
         .filter_map(|e| match *e {
-            Ev::Write { addr, len } if addr < end => Some((addr, len)),
+            Ev::Write { addr, len } if SAVED.contains(&addr) => Some((addr, len)),
             _ => None,
         })
         .collect()
