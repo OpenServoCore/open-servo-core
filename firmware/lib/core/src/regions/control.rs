@@ -14,6 +14,8 @@ pub enum Mode {
     Position = 3,
 }
 
+/// A committed write that changes `mode` first puts every goal at rest
+/// (`Shared::goals_at_rest_before`, protocol sec 5.7).
 #[repr(C)]
 #[derive(Copy, Clone, Default, Block)]
 #[ct_block(hooks = crate::regions::hooks::ControlTableHookEvents)]
@@ -36,7 +38,8 @@ pub struct ControlLifecycle {
     #[ct_field(le = &config::addr::loop_current::DUTY_MAX_Q15, abs)]
     pub goal_duty: i16,
     /// Current-mode reference; magnitude cap in Velocity and Position.
-    /// Zero requests no cap in those modes. OpenLoop uses goal_duty.
+    /// Zero requests no cap in those modes. OpenLoop uses goal_duty. A mode
+    /// change resets it to 0, so a capped move writes it after the mode.
     #[ct_field(le = &config::addr::limits::CURRENT_LIMIT_COUNTS, abs)]
     pub goal_current: i16,
     pub goal_velocity: i32,

@@ -384,6 +384,25 @@ The images of the 0.1 layout boot on defaults. Lesson: a register map is
 read far more often than it is extended; lay it out for the reader, and
 keep only the bytes that tell the layout apart fixed.
 
+### Goals kept across a mode change
+
+Until firmware 0.2.1 a mode change touched no goal. Each of the four
+waited in the table for the next time its mode ran, so a mode entered
+later started from whatever an earlier run had left there, and every
+host that entered a mode wrote its goal first by hand: measure and the
+bench tools seeded the position goal at the estimate, osc-web zeroed
+what it knew of. A host that forgot met the trap on the bench: a
+Current-mode run left `goal_current` at -84 counts, the user picked
+Position, and that current, a cap in Position, held the move to 84 of
+901 counts until it fell behind its profile and latched
+`position_error`. A stale duty drove OpenLoop at the switch, a stale
+speed spun Velocity, and from boot the position goal of 0, below the
+lower stop, ran the first enable into the soft wall. The servo now puts
+every goal at rest when a committed write changes the mode, and the
+goals the same set carries land over that. Lesson: state a mode leaves
+behind belongs to that mode; the servo that changes the mode is the one
+place that can clear it for every host.
+
 ## Recurring lessons
 
 - **Measure before structuring.** Twice I built structure to avoid a cost

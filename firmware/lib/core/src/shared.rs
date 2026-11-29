@@ -102,6 +102,31 @@ impl Shared {
         }
     }
 
+    /// A committed set landing `mode` at a value other than the mode in force
+    /// first puts every goal at rest (protocol sec 5.7): duty, current and
+    /// velocity at 0, position at the estimate rounded to the count, inside
+    /// the physical stops. The set's own goals land after, over these. Bus
+    /// dispatch only, ahead of the store, so no medium tick reads the new
+    /// mode beside an old goal.
+    #[cold]
+    #[inline(never)]
+    pub fn goals_at_rest_before(&self, mode: u8) {
+        self.table.with_mut(|t| {
+            let theta = t.telemetry.estimates.theta_hat_q16;
+            let p = &t.config.pos_phys;
+            let l = &mut t.control.lifecycle;
+            if l.mode as u8 == mode {
+                return;
+            }
+            l.goal_duty = 0;
+            l.goal_current = 0;
+            l.goal_velocity = 0;
+            l.goal_position = (theta.wrapping_add(1 << 15) >> 16)
+                .max(p.pos_min_phys_counts)
+                .min(p.pos_max_phys_counts);
+        });
+    }
+
     /// The table's tick block, where the chip's ADC DMA and tick ISR land
     /// each scan (`TelemetryTick`).
     #[inline(always)]
