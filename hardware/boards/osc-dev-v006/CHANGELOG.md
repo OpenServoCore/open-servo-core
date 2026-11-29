@@ -10,7 +10,7 @@ To get files at a specific revision, check out the corresponding tag (e.g. `git 
 
 **Goal:** Cost reduction for JLCPCB fabrication and assembly.
 
-**Status:** Schematic and layout done, not fabricated yet. The layout is on 4 layers (front, GND, `+3V3` plane with a `VSYS` region, back; JLCPCB's default stackup JLC04161H-7628, FR4 TG135) and follows JLCPCB's standard service with plugged vias. Same circuit as Rev. 2B on standard parts, so it can be assembled from the JLCPCB basic library plus a few extended lines. Firmware needs its own board constants for this revision, because boards built as Rev. 2A keep the old values.
+**Status:** Not validated yet. The first boards are on order from JLCPCB, and none has been built or powered up. The layout is on 4 layers (front, GND, `+3V3` plane with a `VSYS` region, back; JLCPCB's default stackup JLC04161H-7628, FR4 TG135) and follows JLCPCB's standard service with plugged vias. Same circuit as Rev. 2B on standard parts, so it can be assembled from the JLCPCB basic library plus a few extended lines. Firmware needs its own board constants for this revision, because boards built as Rev. 2A keep the old values.
 
 ### Removed
 
