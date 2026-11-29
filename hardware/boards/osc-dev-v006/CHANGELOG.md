@@ -6,23 +6,49 @@ To get files at a specific revision, check out the corresponding tag (e.g. `git 
 
 ---
 
-## Rev 2C - 2026-11-24
+## Rev 3A - 2026-11-24
 
-**Status:** Schematic done. The layout file is on 4 layers (front, GND, VSYS plane, back; JLCPCB JLC04161H-3313) with the new footprints and nets in, but it is not rerouted yet: the new LDO and its bypass capacitor are unconnected and the tracks are the Rev. 2B ones. Same circuit as Rev. 2B on standard parts, so it can be assembled from the JLCPCB basic library plus a few extended lines. Firmware needs its own board constants for this revision, because boards built as Rev. 2A keep the old values.
+**Goal:** Cost reduction for JLCPCB fabrication and assembly.
+
+**Status:** Schematic and layout done, not fabricated yet. The layout is on 4 layers (front, GND, `+3V3` plane with a `VSYS` region, back; JLCPCB's default stackup JLC04161H-7628, FR4 TG135) and follows JLCPCB's standard service with plugged vias. Same circuit as Rev. 2B on standard parts, so it can be assembled from the JLCPCB basic library plus a few extended lines. Firmware needs its own board constants for this revision, because boards built as Rev. 2A keep the old values.
+
+### Removed
+
+- The `VSYS` lamp, Dl1 and Rl1 on Rev. 2B. It said nothing the `3V3` lamp does not already say.
 
 ### Changed
 
+- **References renumbered by sheet.** Power is 1xx, the MCU 2xx, the motor driver 3xx, sensing 4xx, the bus 5xx and the holes 6xx. The old letter names (`Rv1`, `Cp4`) put one value under several prefixes, and JLCPCB's BOM page flagged every such line. The README has the table from old names to new, and this section uses the new names. The overview sheet is now the last page, so KiCad's sheet numbers match the hundreds.
+- **Connector values name the part**, so identical connectors group as one BOM line. The function name (LINKE, NTC, TTL and so on) moved to a `Function` field that the schematic still shows.
 - **LDO** HT7533-1 (SOT-89, +/-3 %) -> SPX3819M5-L-3-3 (SOT-23-5, +/-1 %, 57 ppm/C typical, thermal shutdown). `+3V3` is the ADC reference, so every absolute volt and amp rides on this part. EN is tied to `VSYS`. Input range drops from 30 V to 16 V (20 V absolute max), still above the 11 V the DRV8212P allows on `VSYS`.
+- **MCU** CH32V006F8P6 (TSSOP-20) -> CH32V006F8U7 (QFN-20, 3 x 3 mm, 0.4 mm pitch). Same chip in the package the swap board uses, and JLCPCB had none of the TSSOP part. Every QFN pin number is the TSSOP number minus 3, and the exposed pad is a second `VSS` with four open vias to the ground plane. The pin pads are 0.2 x 0.665 mm, the land JLCPCB uses for this part, so they stay clear of the chip's ground pad.
+- **Four ADC inputs swapped pins** so the QFN could be routed. `VSNA` moves from `PD5` (`A5`) to `PA2` (`A0`), `VSNB` from `PD6` (`A6`) to `PA1` (`A1`), `VPOS1` from `PA1` (`A1`) to `PD5` (`A5`), and `VPOS2_NTC` from `PA2` (`A0`) to `PD6` (`A6`). Firmware has to follow.
+- **MCU area re-laid around the QFN.** C201 / C202 moved up beside the chip. The `DAT` lamp row dropped 1.76 mm and R501 / R502 1.42 mm. JP201 moved up 0.67 mm and the `OPA` pad 0.45 mm. `VPOS1` and `VPOS2_NTC` now take a short hop on the bottom layer.
+- **Motor driver** DRV8212PDSGR -> DRV8837DSGR. Same WSON-8 footprint, pins, nSLEEP and IN1 / IN2 logic. JLCPCB had no DRV8212P, and the swap board uses the DRV8837. It is rated 1.8 A with overcurrent from 1.9 A, against 4 A, so the 2.2 A firmware trip and the measured edge timing need a new look.
+- **C305** moves to another 100uF 35V 6.3 x 5.4 mm part (RVT100UF35V167RV0082) that JLCPCB stocks in volume.
 - **Every thin-film resistor -> 1 % 100 ppm thick film** from the JLCPCB basic library, same 0603 hand-solder footprints. The shunt stays the 60 mOhm 1 % 50 ppm alloy part. Firmware measures the current zero and `VB` at boot, and identification absorbs the fixed gain error, so the money stays on the shunt and the regulator.
-- **Gain 14.88 -> 12.** Rf 6K4 -> 12K, Rg 430 -> 1K, Ri 1K5 -> 3K3. 722 mV/A, about 1.1 mA per LSB, range about -1.5 A to +2.9 A. With 1 % parts the zero spreads about +/-0.3 V board to board. At the old gain that left the 2.2 A firmware trip out of reach on about one board in four. At G = 12 999 boards of 1000 reach +2.4 A.
-- **VREF divider** Rd1 1K6 / Rd2 820 -> 2K / 1K. `VREF` stays at about 1.08 V.
+- **Gain 14.88 -> 12.** R407 / R408 6K4 -> 12K, R409 / R410 430 -> 1K, R411 / R412 1K5 -> 3K3. 722 mV/A, about 1.1 mA per LSB, range about -1.5 A to +2.9 A. With 1 % parts the zero spreads about +/-0.3 V board to board. At the old gain that left the 2.2 A firmware trip out of reach on about one board in four. At G = 12 999 boards of 1000 reach +2.4 A.
+- **VREF divider** R405 1K6 / R406 820 -> 2K / 1K. `VREF` stays at about 1.08 V.
 - **Dividers** 6K4 / 1K6 (ratio 0.20) -> 6K8 / 1K5 (ratio 0.181) on both terminals and `VSNS`. 8.4 V lands at 1.52 V and the rail comes back as `5.53 x tap - 4.53 x VB`. The source resistance and the 100 pF filter are within 5 % of before.
-- **`VB` bias** Rb1 430 -> 470, Rb2 stays 100. `VB` moves from 0.623 V to 0.579 V.
+- **`VB` bias** R403 430 -> 470, R404 stays 100. `VB` moves from 0.623 V to 0.579 V.
 - The op-amp input pull-ups, `VREF` divider and bias now draw about 8.4 mA from `+3V3`, down from about 11 mA.
+- **The other generic parts -> JLCPCB basic lines**, same values and footprints. The 4K7, 100, 10K, 22 and 100K resistors move to the same 0603 thick-film family as the sense chain. C102 1uF moves to an X5R part and C406 - C408 100 pF to another C0G part.
+- **6 layers -> 4 layers.** `+3V3` was a tree on the bottom layer and is now a plane on the second inner layer. `VSYS` keeps a region of that layer along the left and bottom edges and in a strip up the right side, where its loads are. The seven nets that ran on the old inner signal layer (`VSNA`, `VSNB`, `ENCA`, `ENCB`, `DRV_EN`, `DRV_IN1`, `DRV_IN2`) run on the bottom layer.
+- **Vias out of pads.** 66 vias moved next to their pad with a short stub at 0, 45 or 90 degrees, so the board needs no via fill. Only the thermal vias stay in a pad: two in the driver pad, down to a 2.4 x 3 mm `PGND` patch on the back, and four in the MCU pad. JLCPCB cannot plug a via inside a pad, so these six stay open.
+- **Parts turned to make room for those vias.** C401 / C402 and C408 turn 180 degrees, with the `VPOS1`, `VPOS2_NTC` and `VSNS` tracks around them re-laid. The `OPA_N` link under R412 drops 0.85 mm.
+- **LEDs -> JLCPCB basic parts.** `3V3` (D101) goes from green to yellow and `DAT` (D201) from blue to green, both in 0805 (KT-0805Y, KT-0805G). There is no basic blue. `STA` (D202) is the basic red 0603 (KT-0603R).
+- **Lamp resistors re-picked** for about 2.5 mcd each, the level of the Rev. 2B blue lamp: R101 20K -> 5K1, R201 1K -> 27K, R202 stays 10K. The bus now sinks about 30 uA through the `DAT` lamp, down from 0.7 mA.
+- **`VSYS` vias sit in pours.** The 0.8 mm vias at the driver caps, C305, D102 and D103 line up in rows inside a small front `VSYS` pour beside each pad, with no stub tracks. The regulator input is one pour too, over C101, C102 and the VIN and EN pins.
+- **LDO turned 180 degrees**, so VIN and EN face C101 / C102 and the output faces the `+3V3` pour and C103. C104 sits right under the BYP pin.
+- **Rows and columns of passives aligned.** 44 parts moved by up to 50 um onto shared lines, with their tracks dragged along.
+- **Pin headers are soldered by hand.** J201, J301, J401, J402, J403, J501 and JP401 are out of the assembly BOM and the placement file. JLCPCB fits the SMD parts and the three JST connectors.
+- **Design rules follow the standard JLCPCB service.** Via hole 0.3 mm minimum, via 0.45 mm minimum, plated through-hole ring 0.15 mm minimum, and a warning for any via hole closer than 0.35 mm to an SMD pad.
+- **Probe pad rows swapped.** `VA` / `VB` are now in the top row beside `VP1` / `VP2`, and `IN1` / `IN2` in the bottom row beside `GND`. In that order the driver inputs and the divider taps cross nowhere on the bottom layer, and each net runs through the via beside its probe pad.
 
 ### Added
 
-- `Cp4`, 10 nF on the regulator's BYP pin for lower output noise.
+- `C104`, 10 nF on the regulator's BYP pin for lower output noise.
+- Two 1.152 mm tooling holes (`H605`, `H606`) for JLCPCB assembly, both over the `VSYS` region.
 
 ---
 

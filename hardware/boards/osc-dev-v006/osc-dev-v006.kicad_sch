@@ -1218,10 +1218,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "203cc499-5423-4223-8578-eed4d07568d4")
-		(property "Reference" "H1"
+		(property "Reference" "H601"
 			(at 99.0601 117.729 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -1281,7 +1281,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09"
-					(reference "H1")
+					(reference "H601")
 					(unit 1)
 				)
 			)
@@ -1372,10 +1372,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "3fbfb22e-53f2-41ee-bace-5025229f4e0a")
-		(property "Reference" "H4"
+		(property "Reference" "H604"
 			(at 114.3001 117.729 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -1435,7 +1435,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09"
-					(reference "H4")
+					(reference "H604")
 					(unit 1)
 				)
 			)
@@ -1453,7 +1453,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "4a1fc427-cb9b-4c1a-8f31-b8840af84132")
-		(property "Reference" "LOGO1"
+		(property "Reference" "LOGO601"
 			(at 106.68 133.35 0)
 			(hide yes)
 			(show_name no)
@@ -1511,7 +1511,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09"
-					(reference "LOGO1")
+					(reference "LOGO601")
 					(unit 1)
 				)
 			)
@@ -1602,10 +1602,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "b9f96b9e-bfb4-4849-88e3-72528f64d5db")
-		(property "Reference" "H2"
+		(property "Reference" "H602"
 			(at 104.3941 117.729 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -1665,7 +1665,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09"
-					(reference "H2")
+					(reference "H602")
 					(unit 1)
 				)
 			)
@@ -1756,10 +1756,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "c3405f10-e5ee-4d21-855f-6aca71c3c5a7")
-		(property "Reference" "H3"
+		(property "Reference" "H603"
 			(at 109.2201 117.729 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -1819,7 +1819,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09"
-					(reference "H3")
+					(reference "H603")
 					(unit 1)
 				)
 			)
@@ -1945,7 +1945,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09"
-					(page "6")
+					(page "1")
 				)
 			)
 		)
@@ -2424,7 +2424,7 @@
 	)
 	(sheet_instances
 		(path "/"
-			(page "1")
+			(page "6")
 		)
 	)
 	(embedded_fonts no)

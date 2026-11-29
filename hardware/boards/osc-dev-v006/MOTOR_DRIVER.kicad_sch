@@ -1650,7 +1650,7 @@
 		)
 		(uuid "a8b07c1f-3a9c-4525-98fd-9c5a3763db2b")
 	)
-	(text_box "DRV8212P H-bridge, inputs straight from TIM1. VM = VSYS. Logic VCC is +3V3_DRV: the MCU's +3V3 through Rh2, a fitted 0R. Swap Rh2 for a ferrite (C108301, 600R at 100 MHz) if driver noise ever shows on the MCU rail, which is also the ADC reference.\n\n- Ch1-Ch5 return to GND, NOT PGND. This is on purpose. The shunt sits between PGND and GND, and at PWM timescales the motor current loops cap -> bridge -> motor -> PGND -> back to the cap. If the caps land on the PGND side, that loop closes without ever crossing the shunt, and the ADC only sees the average draw instead of the real chopped current. Don't 'fix' this in layout.\n- Rh1 keeps DRV_EN low whenever nothing drives it, so any reset = bridge off. It pulls to PGND, the driver's own logic ground.\n- The driver's own OCP/TSD is the first layer of the protection stack. The rest is in the MCU sheet notes.\n\nLayout (6L, via-in-pad):\n- L2 is one unbroken GND plane. No PGND pour on inner layers, and no splits under the driver. Return currents image right under their traces.\n- Keep the PGND island tiny and top-layer only: driver GND pin and thermal pad, Rh1, NT1, and the top of the shunt. Nothing else lives there.\n- The shunt is the ONLY PGND-GND connection. No stitching vias, no pour merge. A second path splits the return current and the shunt under-reads.\n- Ch1-Ch5 hug the VM pin (100nF closest) and their ground pads drop straight into L2 with via-in-pad. The plane is only ~0.1mm down, so the switching loop (VM -> cap -> L2 -> shunt -> driver GND pin) closes right under the parts. Cluster the caps, shunt and driver anyway, plane current still spreads with distance.\n- Kelvin taps (ISNS_K+/-) come off the shunt pads themselves, routed as a tight pair over solid GND, away from the power loop. No power current on the sense traces, ever."
+	(text_box "DRV8837 H-bridge, inputs straight from TIM1. VM = VSYS. Logic VCC sits straight on +3V3, which is also the ADC reference.\n\n- C301-C305 return to GND, NOT PGND. This is on purpose. The shunt sits between PGND and GND, and at PWM timescales the motor current loops cap -> bridge -> motor -> PGND -> back to the cap. If the caps land on the PGND side, that loop closes without ever crossing the shunt, and the ADC only sees the average draw instead of the real chopped current. Don't 'fix' this in layout.\n- R301 keeps DRV_EN low whenever nothing drives it, so any reset = bridge off. It pulls to PGND, the driver's own logic ground.\n- The driver's own OCP/TSD is the first layer of the protection stack. The rest is in the MCU sheet notes.\n\nLayout (4L, vias beside the pads, thermal vias in the driver pad):\n- In1 is one unbroken GND plane. No PGND pour on inner layers, and no splits under the driver. Return currents image right under their traces.\n- Keep the PGND island tiny: driver GND pin and thermal pad, R301, NT401, and the top of the shunt. Nothing else lives there. Two open vias in the thermal pad drop to a small PGND patch on the back for heat, and that patch connects to nothing else.\n- The shunt is the ONLY PGND-GND connection. No stitching vias, no pour merge. A second path splits the return current and the shunt under-reads.\n- C301-C305 hug the VM pin (100nF closest) and their ground pads drop into In1 through a via beside each pad. The plane is only ~0.2mm down, so the switching loop (VM -> cap -> In1 -> shunt -> driver GND pin) closes right under the parts. Cluster the caps, shunt and driver anyway, plane current still spreads with distance.\n- Kelvin taps (ISNS+/-) come off the shunt pads themselves, routed as a tight pair over solid GND, away from the power loop. No power current on the sense traces, ever."
 		(exclude_from_sim no)
 		(at 209.55 27.94 0)
 		(size 72.39 132.7149)
@@ -2430,7 +2430,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "5de80adc-e7e0-4442-8cc1-31253e62086c")
-		(property "Reference" "Ch1"
+		(property "Reference" "C301"
 			(at 36.322 55.88 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2514,7 +2514,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "Ch1")
+					(reference "C301")
 					(unit 1)
 				)
 			)
@@ -2531,7 +2531,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "6db1a2a7-dfb1-40e7-9da6-43135afedd88")
-		(property "Reference" "Rh1"
+		(property "Reference" "R301"
 			(at 106.045 60.96 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2562,7 +2562,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C2906982.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C25804.html"
 			(at 109.22 62.23 0)
 			(hide yes)
 			(show_name no)
@@ -2584,7 +2584,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C2906982"
+		(property "LCSC" "C25804"
 			(at 105.156 60.452 0)
 			(hide yes)
 			(show_name no)
@@ -2595,7 +2595,7 @@
 				)
 			)
 		)
-		(property "MFPN" "FRC0603F1002TS"
+		(property "MFPN" "0603WAF1002T5E"
 			(at 105.156 60.452 0)
 			(hide yes)
 			(show_name no)
@@ -2615,7 +2615,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "Rh1")
+					(reference "R301")
 					(unit 1)
 				)
 			)
@@ -2709,7 +2709,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "7bb8e9b4-1d0f-4c8d-a3d2-256cdb0771e1")
-		(property "Reference" "Ch3"
+		(property "Reference" "C303"
 			(at 55.88 55.88 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2793,7 +2793,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "Ch3")
+					(reference "C303")
 					(unit 1)
 				)
 			)
@@ -2810,7 +2810,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "864bf0de-2066-4667-ad51-cf67bc1cc09e")
-		(property "Reference" "Ch5"
+		(property "Reference" "C305"
 			(at 77.47 55.88 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2841,7 +2841,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C22383777.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C5138965.html"
 			(at 73.66 58.42 0)
 			(hide yes)
 			(show_name no)
@@ -2863,7 +2863,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C22383777"
+		(property "LCSC" "C5138965"
 			(at 71.12 55.88 0)
 			(hide yes)
 			(show_name no)
@@ -2874,7 +2874,7 @@
 				)
 			)
 		)
-		(property "MFPN" "VT1V101M0605"
+		(property "MFPN" "RVT100UF35V167RV0082"
 			(at 71.12 55.88 0)
 			(hide yes)
 			(show_name no)
@@ -2894,7 +2894,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "Ch5")
+					(reference "C305")
 					(unit 1)
 				)
 			)
@@ -2911,7 +2911,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "934dd593-e705-4b1e-9a49-d054c2027006")
-		(property "Reference" "U3"
+		(property "Reference" "U301"
 			(at 128.27 43.18 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2922,7 +2922,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "DRV8212PDSGR"
+		(property "Value" "DRV8837DSGR"
 			(at 129.54 66.04 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2944,7 +2944,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.ti.com/lit/ds/symlink/drv8212p.pdf"
+		(property "Datasheet" "https://www.ti.com/lit/ds/symlink/drv8837.pdf"
 			(at 127 54.61 0)
 			(hide yes)
 			(show_name no)
@@ -2955,7 +2955,7 @@
 				)
 			)
 		)
-		(property "Description" "H-Bridge driver, 4A, Low Voltage, PWM input, WSON-8"
+		(property "Description" "H-Bridge driver, 1.8A, Low Voltage, PWM input, WSON-8"
 			(at 127 54.61 0)
 			(hide yes)
 			(show_name no)
@@ -2966,7 +2966,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C5208051"
+		(property "LCSC" "C39159"
 			(at 127 54.61 0)
 			(hide yes)
 			(show_name no)
@@ -2977,7 +2977,7 @@
 				)
 			)
 		)
-		(property "MFPN" "DRV8212PDSGR"
+		(property "MFPN" "DRV8837DSGR"
 			(at 127 54.61 0)
 			(hide yes)
 			(show_name no)
@@ -3018,7 +3018,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "U3")
+					(reference "U301")
 					(unit 1)
 				)
 			)
@@ -3032,10 +3032,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "a6745b5e-54f9-4762-936d-fa633fe09965")
-		(property "Reference" "TP3"
+		(property "Reference" "TP301"
 			(at 111.76 46.99 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3096,7 +3096,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "TP3")
+					(reference "TP301")
 					(unit 1)
 				)
 			)
@@ -3269,7 +3269,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "c3234567-89ab-cdef-0123-456789abcdef")
-		(property "Reference" "Ch2"
+		(property "Reference" "C302"
 			(at 45.212 55.88 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3353,7 +3353,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "Ch2")
+					(reference "C302")
 					(unit 1)
 				)
 			)
@@ -3370,7 +3370,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "da96be61-bf29-4a77-a17b-2181a90180e2")
-		(property "Reference" "Ch4"
+		(property "Reference" "C304"
 			(at 66.04 55.88 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3454,7 +3454,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "Ch4")
+					(reference "C304")
 					(unit 1)
 				)
 			)
@@ -3468,10 +3468,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "e7648a64-9a4d-4915-a40d-007cc206ac45")
-		(property "Reference" "TP4"
+		(property "Reference" "TP302"
 			(at 111.76 54.864 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3532,7 +3532,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "TP4")
+					(reference "TP302")
 					(unit 1)
 				)
 			)
@@ -3624,12 +3624,12 @@
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
-		(in_bom yes)
+		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "f5663578-56f3-4412-9826-a8c85eb18b79")
-		(property "Reference" "J4"
+		(property "Reference" "J301"
 			(at 177.8 53.3399 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -3640,8 +3640,9 @@
 				(justify left)
 			)
 		)
-		(property "Value" "MOT"
+		(property "Value" "PinHeader_1x02"
 			(at 177.8 55.8799 0)
+			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -3706,6 +3707,17 @@
 				)
 			)
 		)
+		(property "Function" "MOT"
+			(at 177.8 55.8799 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
 		(pin "1"
 			(uuid "2faa2fff-2b89-49df-aca1-0ae0b64e45d1")
 		)
@@ -3715,7 +3727,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/ada02f24-9f0e-4313-921a-475b46fb1a47"
-					(reference "J4")
+					(reference "J301")
 					(unit 1)
 				)
 			)

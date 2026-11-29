@@ -35,12 +35,28 @@
 (rule "JLCPCB: Via Hole Size"
 	(condition "A.Type == 'Via'")
   # Choose between:
-  # 1-2 Layers
-	# (constraint hole_size (min 0.3mm))
   # 4-6 Layers (more costly)
   # (constraint hole_size (min 0.15mm))
-  # 4-6 Layers (preferred)
-	(constraint hole_size (min 0.2mm))
+  # 4-6 Layers (0.2 and 0.25 mm holes cost more when the via is under 0.45 mm)
+  # (constraint hole_size (min 0.2mm))
+  # 1-6 Layers, standard price
+	(constraint hole_size (min 0.3mm))
+)
+
+# A 0.3 mm hole with a 0.45 mm via is the smallest pair at the standard price.
+(rule "JLCPCB: Via Diameter"
+	(condition "A.Type == 'Via'")
+	(constraint via_diameter (min 0.45mm))
+)
+
+# The order uses plugged vias. JLCPCB cannot ink-plug a via closer than 0.35 mm to
+# another solder mask opening, and it cannot plug a via inside a pad at all.
+# The thermal vias in the two exposed pads (U201 pad 21, U301 pad 9) stay open on
+# purpose, so those pads and their paste windows are left out.
+(rule "JLCPCB: Plugged Via to SMD Pad"
+	(severity warning)
+	(condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD' && !(B.memberOfFootprint('U201') && (B.Pad_Number == '21' || B.Pad_Number == '')) && !(B.memberOfFootprint('U301') && (B.Pad_Number == '9' || B.Pad_Number == ''))")
+	(constraint physical_hole_clearance (min 0.35mm))
 )
 
 (rule "JLCPCB: Via Annular Ring"
@@ -69,9 +85,10 @@
 	(constraint hole_size (min 0.6mm))
 )
 
+# Multilayer 1 oz: 0.20 mm recommended, 0.15 mm absolute minimum.
 (rule "JLCPCB: PTH Annular Ring"
 	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole' && A.isPlated()")
-	(constraint annular_width (min 0.075mm))
+	(constraint annular_width (min 0.15mm))
 )
 
 (rule "JLCPCB: NPTH Annular Ring"
@@ -145,8 +162,8 @@
 # WSON-8 pin pads sit 0.20 mm from the exposed pad by footprint geometry. JLCPCB's
 # SMD pad-to-pad floor is 0.15 mm, so the footprint is buildable; this rule keeps the
 # Motor/Power netclass 0.25 mm from flagging the package itself.
-(rule "Footprint geometry: U3 WSON pin to exposed pad"
-	(condition "A.Type == 'Pad' && B.Type == 'Pad' && A.memberOfFootprint('U3') && B.memberOfFootprint('U3')")
+(rule "Footprint geometry: U301 WSON pin to exposed pad"
+	(condition "A.Type == 'Pad' && B.Type == 'Pad' && A.memberOfFootprint('U301') && B.memberOfFootprint('U301')")
 	(constraint clearance (min 0.15mm))
 )
 

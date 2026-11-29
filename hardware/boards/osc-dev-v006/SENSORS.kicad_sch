@@ -2395,7 +2395,7 @@
 		)
 		(uuid "d680b987-f39b-46f9-8be7-40780045306c")
 	)
-	(text_box "Rg, Rf, Ri: 1% 100ppm thick film"
+	(text_box "R407 - R412: 1% 100ppm thick film"
 		(exclude_from_sim no)
 		(at 83.185 82.4116 0)
 		(size 120.015 3.9483)
@@ -2477,7 +2477,7 @@
 		)
 		(uuid "be1ab2db-c5cb-420b-bd7f-124c3d2c4763")
 	)
-	(text_box "The whole sensing chain lives on this sheet: shunt -> OPA -> ADC, plus terminal sense, supply sense, two position channels and the NTC.\n\n- Rs1 is the ONLY tie between PGND and GND, so all motor return current has to cross it. Don't add another tie in layout. The full layout rules (PGND island, cap returns, Kelvin routing) live in the DRV sheet notes.\n- This is a swap-and-measure board: populated values are just the starting point.\n- Ri1/Ri2 lift the op-amp inputs to about 0.79V common mode, out of the offset ramp near GND. Each 1% of Ri2/Rg2 mismatch moves the current zero about 0.09V; the parts are 1%, so the zero spreads board to board and firmware measures it at boot.\n- No compensation or input caps: the caps-out chain gave the lowest current floor, and 0-47pF across the inputs measured no different. If a layout ever rings, 22pF across Rf2 (and a matching one across Rf1) is the fix.\n- VREF sits at about 1.08V (Rd1 2K / Rd2 1K), giving -1.5A to +2.9A of range at G = 12 (Rf 12K / Rg 1K); the positive side is kept for the overcurrent trip. Swap Rd2 to move it.\n- VSNA/VSNB divider bottoms return to VB, not GND, so both terminals stay readable while the bridge coasts and vA - vB is real back-EMF. Rail = 5.53 x tap - 4.53 x Vb (divider ratio 0.181, Rv 6K8 / 1K5); Vb is read at boot with the driver parked, both taps sitting at Vb.\n- POS2 shares its ADC pin with the NTC: JP2 jumped = NTC (internal Rn1/TH1 leg or external J7), JP2 open = second transducer channel. Ra2/Ca2 match Ra1/Ca1 so the pair stays phase-matched.\n- Precision money goes to the shunt only. The networks are 1% basic parts: the boot zero and identification absorb their spread."
+	(text_box "The whole sensing chain lives on this sheet: shunt -> OPA -> ADC, plus terminal sense, supply sense, two position channels and the NTC.\n\n- R414 is the ONLY tie between PGND and GND, so all motor return current has to cross it. Don't add another tie in layout. The full layout rules (PGND island, cap returns, Kelvin routing) live in the DRV sheet notes.\n- This is a swap-and-measure board: populated values are just the starting point.\n- R411/R412 lift the op-amp inputs to about 0.79V common mode, out of the offset ramp near GND. Each 1% of R412/R410 mismatch moves the current zero about 0.09V; the parts are 1%, so the zero spreads board to board and firmware measures it at boot.\n- No compensation or input caps: the caps-out chain gave the lowest current floor, and 0-47pF across the inputs measured no different. If a layout ever rings, 22pF across R408 (and a matching one across R407) is the fix.\n- VREF sits at about 1.08V (R405 2K / R406 1K), giving -1.5A to +2.9A of range at G = 12 (R407 / R408 12K, R409 / R410 1K); the positive side is kept for the overcurrent trip. Swap R406 to move it.\n- VSNA/VSNB divider bottoms return to VB, not GND, so both terminals stay readable while the bridge coasts and vA - vB is real back-EMF. Rail = 5.53 x tap - 4.53 x Vb (divider ratio 0.181, 6K8 / 1K5); Vb is read at boot with the driver parked, both taps sitting at Vb.\n- POS2 shares its ADC pin with the NTC: JP401 jumped = NTC (internal R413/TH401 leg or external J403), JP401 open = second transducer channel. R402/C402 match R401/C401 so the pair stays phase-matched.\n- Precision money goes to the shunt only. The networks are 1% basic parts: the boot zero and identification absorb their spread."
 		(exclude_from_sim no)
 		(at 209.55 29.21 0)
 		(size 72.39 118.11)
@@ -2498,7 +2498,7 @@
 		)
 		(uuid "bfcdfb10-513c-4ea4-8592-ef41fde00e6f")
 	)
-	(text_box "RS: 1% 50ppm"
+	(text_box "R414: 1% 50ppm"
 		(exclude_from_sim no)
 		(at 15.24 82.4117 0)
 		(size 64.77 3.9483)
@@ -4080,7 +4080,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "077ee6b5-64bf-435e-924e-dd50f1cfd518")
-		(property "Reference" "Rf2"
+		(property "Reference" "R408"
 			(at 176.53 60.96 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4164,7 +4164,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rf2")
+					(reference "R408")
 					(unit 1)
 				)
 			)
@@ -4258,7 +4258,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "1dcbf92a-86d1-499d-88be-847e91f8daca")
-		(property "Reference" "Rd1"
+		(property "Reference" "R405"
 			(at 99.06 48.26 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4342,7 +4342,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rd1")
+					(reference "R405")
 					(unit 1)
 				)
 			)
@@ -4359,7 +4359,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "2179ae25-a29a-471e-a4e5-8b8c94c98fec")
-		(property "Reference" "Rv6"
+		(property "Reference" "R420"
 			(at 86.868 116.84 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4445,7 +4445,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rv6")
+					(reference "R420")
 					(unit 1)
 				)
 			)
@@ -4534,12 +4534,12 @@
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
-		(in_bom yes)
+		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "2229669e-f0f8-49ff-af47-a719b8397499")
-		(property "Reference" "J7"
+		(property "Reference" "J403"
 			(at 103.378 157.226 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4550,8 +4550,9 @@
 				(justify left bottom)
 			)
 		)
-		(property "Value" "NTC"
+		(property "Value" "PinHeader_1x03"
 			(at 103.378 157.988 0)
+			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -4616,6 +4617,17 @@
 				)
 			)
 		)
+		(property "Function" "NTC"
+			(at 103.378 157.988 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
 		(pin "1"
 			(uuid "91e9efe5-bb01-4539-8095-3e4bf248abec")
 		)
@@ -4628,7 +4640,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "J7")
+					(reference "J403")
 					(unit 1)
 				)
 			)
@@ -4721,10 +4733,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "294f0e6f-3936-4f28-ad14-0deb1b68b5f8")
-		(property "Reference" "NT2"
+		(property "Reference" "NT402"
 			(at 35.56 64.77 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4789,7 +4801,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "NT2")
+					(reference "NT402")
 					(unit 1)
 				)
 			)
@@ -4880,10 +4892,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "2ec442a8-bded-4a76-97e9-58e450dc05ea")
-		(property "Reference" "TP1"
+		(property "Reference" "TP401"
 			(at 105.41 63.5 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -4945,7 +4957,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TP1")
+					(reference "TP401")
 					(unit 1)
 				)
 			)
@@ -5501,13 +5513,13 @@
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
-		(in_bom yes)
+		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "46c472ac-f014-4b68-903f-699020de7628")
-		(property "Reference" "JP2"
+		(property "Reference" "JP401"
 			(at 173.99 121.92 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5616,7 +5628,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "JP2")
+					(reference "JP401")
 					(unit 1)
 				)
 			)
@@ -5861,13 +5873,13 @@
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
-		(in_bom yes)
+		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "63561544-e7a5-4342-992c-150e4d17310e")
-		(property "Reference" "J11"
+		(property "Reference" "J404"
 			(at 53.34 176.5299 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5943,7 +5955,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "J11")
+					(reference "J404")
 					(unit 1)
 				)
 			)
@@ -6116,7 +6128,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "6b925551-5523-41ab-b3a2-b313530ad418")
-		(property "Reference" "Ca1"
+		(property "Reference" "C401"
 			(at 109.22 119.38 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6202,7 +6214,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Ca1")
+					(reference "C401")
 					(unit 1)
 				)
 			)
@@ -6214,12 +6226,12 @@
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
-		(in_bom yes)
+		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "740aad90-ee2f-41f6-97c5-46405bbff2e4")
-		(property "Reference" "J5"
+		(property "Reference" "J401"
 			(at 37.338 155.956 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6230,8 +6242,9 @@
 				(justify left bottom)
 			)
 		)
-		(property "Value" "POS"
+		(property "Value" "PinHeader_1x04"
 			(at 37.338 156.972 0)
+			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -6296,6 +6309,17 @@
 				)
 			)
 		)
+		(property "Function" "POS"
+			(at 37.338 156.972 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
 		(pin "2"
 			(uuid "de326fe0-110a-4df6-ab35-02304396132b")
 		)
@@ -6311,7 +6335,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "J5")
+					(reference "J401")
 					(unit 1)
 				)
 			)
@@ -6325,10 +6349,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "75ef1cde-ff52-4a45-be47-0054a53660c5")
-		(property "Reference" "TP9"
+		(property "Reference" "TP407"
 			(at 118.872 115.57 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6389,7 +6413,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TP9")
+					(reference "TP407")
 					(unit 1)
 				)
 			)
@@ -6403,10 +6427,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "7604c5a1-748f-46cc-9679-31b13929d92f")
-		(property "Reference" "TP7"
+		(property "Reference" "TP405"
 			(at 77.47 109.982 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6467,7 +6491,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TP7")
+					(reference "TP405")
 					(unit 1)
 				)
 			)
@@ -6484,7 +6508,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "771a0dcc-79db-47e8-8dea-7f5143b3907d")
-		(property "Reference" "Ra1"
+		(property "Reference" "R401"
 			(at 109.22 109.22 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6517,7 +6541,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C2907034.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C23162.html"
 			(at 106.68 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -6539,7 +6563,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C2907034"
+		(property "LCSC" "C23162"
 			(at 103.886 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -6550,7 +6574,7 @@
 				)
 			)
 		)
-		(property "MFPN" "FRC0603F4701TS"
+		(property "MFPN" "0603WAF4701T5E"
 			(at 103.886 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -6570,7 +6594,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Ra1")
+					(reference "R401")
 					(unit 1)
 				)
 			)
@@ -6587,7 +6611,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "77f73a0a-e0b1-40ca-8997-33487b04a288")
-		(property "Reference" "Rv3"
+		(property "Reference" "R417"
 			(at 65.024 101.346 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6673,7 +6697,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rv3")
+					(reference "R417")
 					(unit 1)
 				)
 			)
@@ -6690,7 +6714,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "79db48a4-176d-4089-97a7-aadc81c1c609")
-		(property "Reference" "Rb1"
+		(property "Reference" "R403"
 			(at 29.21 130.556 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6775,7 +6799,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rb1")
+					(reference "R403")
 					(unit 1)
 				)
 			)
@@ -6871,7 +6895,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "8576ddfa-50c4-4abb-bda6-91d142240b4e")
-		(property "Reference" "Rv2"
+		(property "Reference" "R416"
 			(at 35.814 112.014 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -6957,7 +6981,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rv2")
+					(reference "R416")
 					(unit 1)
 				)
 			)
@@ -6974,7 +6998,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "8c77e629-8570-4e2f-84e9-e40904e0b235")
-		(property "Reference" "Rf1"
+		(property "Reference" "R407"
 			(at 137.16 60.96 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7058,7 +7082,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rf1")
+					(reference "R407")
 					(unit 1)
 				)
 			)
@@ -7075,7 +7099,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "8d3f703b-38a8-4537-b224-1de79906bff2")
-		(property "Reference" "Cd1"
+		(property "Reference" "C405"
 			(at 90.424 55.626 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7161,7 +7185,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Cd1")
+					(reference "C405")
 					(unit 1)
 				)
 			)
@@ -7178,7 +7202,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "8e366c27-805c-4bef-86ae-950669bc10f5")
-		(property "Reference" "Rv5"
+		(property "Reference" "R419"
 			(at 86.614 106.426 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7264,7 +7288,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rv5")
+					(reference "R419")
 					(unit 1)
 				)
 			)
@@ -7282,7 +7306,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "909c6171-7612-444e-a34a-c6bd393e172a")
-		(property "Reference" "Cv1"
+		(property "Reference" "C406"
 			(at 27.432 110.49 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7315,7 +7339,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C14665.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C14858.html"
 			(at 66.58 88.91 0)
 			(hide yes)
 			(show_name no)
@@ -7337,7 +7361,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C14665"
+		(property "LCSC" "C14858"
 			(at 25.908 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -7348,7 +7372,7 @@
 				)
 			)
 		)
-		(property "MFPN" "CC0603JRNPO9BN101"
+		(property "MFPN" "CL10C101JB8NNNC"
 			(at 25.908 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -7368,7 +7392,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Cv1")
+					(reference "C406")
 					(unit 1)
 				)
 			)
@@ -7385,7 +7409,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "9af01bd2-55d5-4ad4-817d-e05b28b2d368")
-		(property "Reference" "Rv1"
+		(property "Reference" "R415"
 			(at 36.068 101.6 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7471,7 +7495,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rv1")
+					(reference "R415")
 					(unit 1)
 				)
 			)
@@ -7485,10 +7509,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "9bb156ae-baa6-4f35-a397-d0c135908e5b")
-		(property "Reference" "TP2"
+		(property "Reference" "TP402"
 			(at 185.42 61.722 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7549,7 +7573,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TP2")
+					(reference "TP402")
 					(unit 1)
 				)
 			)
@@ -7566,7 +7590,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "9ff6771d-9b4d-4b63-b826-c8fde6cd5652")
-		(property "Reference" "TH1"
+		(property "Reference" "TH401"
 			(at 161.29 125.222 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7652,7 +7676,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TH1")
+					(reference "TH401")
 					(unit 1)
 				)
 			)
@@ -7669,7 +7693,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "a2341cd6-50ec-45bc-bd11-15f2ff92b8ec")
-		(property "Reference" "Ri2"
+		(property "Reference" "R412"
 			(at 176.276 46.99 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7754,7 +7778,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Ri2")
+					(reference "R412")
 					(unit 1)
 				)
 			)
@@ -7772,7 +7796,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "a8e26504-3a41-458d-b0ca-ed257ee1571a")
-		(property "Reference" "Cv3"
+		(property "Reference" "C408"
 			(at 76.962 115.57 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -7805,7 +7829,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C14665.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C14858.html"
 			(at 116.11 93.99 0)
 			(hide yes)
 			(show_name no)
@@ -7827,7 +7851,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C14665"
+		(property "LCSC" "C14858"
 			(at 75.438 115.57 0)
 			(hide yes)
 			(show_name no)
@@ -7838,7 +7862,7 @@
 				)
 			)
 		)
-		(property "MFPN" "CC0603JRNPO9BN101"
+		(property "MFPN" "CL10C101JB8NNNC"
 			(at 75.438 115.57 0)
 			(hide yes)
 			(show_name no)
@@ -7858,7 +7882,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Cv3")
+					(reference "C408")
 					(unit 1)
 				)
 			)
@@ -7954,7 +7978,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "abbb23ea-7695-4535-9218-d7b785f041b4")
-		(property "Reference" "Cb1"
+		(property "Reference" "C403"
 			(at 51.054 125.73 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8040,7 +8064,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Cb1")
+					(reference "C403")
 					(unit 1)
 				)
 			)
@@ -8132,10 +8156,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "b0486145-f84e-4413-8f97-5652d38d6068")
-		(property "Reference" "TP8"
+		(property "Reference" "TP406"
 			(at 102.87 115.57 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8196,7 +8220,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TP8")
+					(reference "TP406")
 					(unit 1)
 				)
 			)
@@ -8213,7 +8237,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "b0764765-34c3-40d2-827c-c999b40cee7b")
-		(property "Reference" "Rg2"
+		(property "Reference" "R410"
 			(at 171.45 50.8 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8297,7 +8321,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rg2")
+					(reference "R410")
 					(unit 1)
 				)
 			)
@@ -8311,10 +8335,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "b11ae2ec-f270-42b9-b083-c0b2bb13b12b")
-		(property "Reference" "TP5"
+		(property "Reference" "TP403"
 			(at 27.94 104.902 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8375,7 +8399,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TP5")
+					(reference "TP403")
 					(unit 1)
 				)
 			)
@@ -8389,10 +8413,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "b6b02e08-1141-4df0-9853-815932179218")
-		(property "Reference" "NT1"
+		(property "Reference" "NT401"
 			(at 35.56 49.53 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8457,7 +8481,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "NT1")
+					(reference "NT401")
 					(unit 1)
 				)
 			)
@@ -8471,10 +8495,10 @@
 		(exclude_from_sim no)
 		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "b870851d-68a8-4842-9547-1a6d63eb07d9")
-		(property "Reference" "TP6"
+		(property "Reference" "TP404"
 			(at 55.88 104.902 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8535,7 +8559,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "TP6")
+					(reference "TP404")
 					(unit 1)
 				)
 			)
@@ -8784,7 +8808,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "c6648d4b-cdb0-494b-bf8a-6081f38418dc")
-		(property "Reference" "Ca2"
+		(property "Reference" "C402"
 			(at 125.73 119.38 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8870,7 +8894,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Ca2")
+					(reference "C402")
 					(unit 1)
 				)
 			)
@@ -8887,7 +8911,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "c9aab24c-9392-4ab3-be83-3d7f87f47d2f")
-		(property "Reference" "Rg1"
+		(property "Reference" "R409"
 			(at 133.35 50.8 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -8971,7 +8995,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rg1")
+					(reference "R409")
 					(unit 1)
 				)
 			)
@@ -8988,7 +9012,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "cc7bb968-055e-49dc-8b2e-754b7513c87e")
-		(property "Reference" "Rn1"
+		(property "Reference" "R413"
 			(at 161.29 107.95 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9021,7 +9045,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C2906982.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C25804.html"
 			(at 158.75 109.22 0)
 			(hide yes)
 			(show_name no)
@@ -9043,7 +9067,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C2906982"
+		(property "LCSC" "C25804"
 			(at 154.686 107.442 0)
 			(hide yes)
 			(show_name no)
@@ -9054,7 +9078,7 @@
 				)
 			)
 		)
-		(property "MFPN" "FRC0603F1002TS"
+		(property "MFPN" "0603WAF1002T5E"
 			(at 154.686 107.442 0)
 			(hide yes)
 			(show_name no)
@@ -9074,7 +9098,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rn1")
+					(reference "R413")
 					(unit 1)
 				)
 			)
@@ -9092,7 +9116,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "d1f085d1-2075-4048-ae9e-7d07867e10f5")
-		(property "Reference" "Cv2"
+		(property "Reference" "C407"
 			(at 55.372 110.49 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9125,7 +9149,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C14665.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C14858.html"
 			(at 94.52 88.91 0)
 			(hide yes)
 			(show_name no)
@@ -9147,7 +9171,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C14665"
+		(property "LCSC" "C14858"
 			(at 53.848 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -9158,7 +9182,7 @@
 				)
 			)
 		)
-		(property "MFPN" "CC0603JRNPO9BN101"
+		(property "MFPN" "CL10C101JB8NNNC"
 			(at 53.848 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -9178,7 +9202,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Cv2")
+					(reference "C407")
 					(unit 1)
 				)
 			)
@@ -9195,7 +9219,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "e198da3b-9fd5-496f-b709-c9b20b6b03bb")
-		(property "Reference" "Rs1"
+		(property "Reference" "R414"
 			(at 30.734 56.896 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9281,7 +9305,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rs1")
+					(reference "R414")
 					(unit 1)
 				)
 			)
@@ -9298,7 +9322,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "e5b1885d-611c-40e8-a7f8-bc40edd622df")
-		(property "Reference" "Rb2"
+		(property "Reference" "R404"
 			(at 39.37 131.572 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9331,7 +9355,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C125923.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C22775.html"
 			(at 39.37 133.35 0)
 			(hide yes)
 			(show_name no)
@@ -9353,7 +9377,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C125923"
+		(property "LCSC" "C22775"
 			(at 37.846 138.684 0)
 			(hide yes)
 			(show_name no)
@@ -9364,7 +9388,7 @@
 				)
 			)
 		)
-		(property "MFPN" ""
+		(property "MFPN" "0603WAF1000T5E"
 			(at 37.846 138.684 0)
 			(hide yes)
 			(show_name no)
@@ -9384,7 +9408,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rb2")
+					(reference "R404")
 					(unit 1)
 				)
 			)
@@ -9473,12 +9497,12 @@
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
-		(in_bom yes)
+		(in_bom no)
 		(on_board yes)
-		(in_pos_files yes)
+		(in_pos_files no)
 		(dnp no)
 		(uuid "ed1c1e67-b0a6-423f-92a3-1c78d6446c46")
-		(property "Reference" "J6"
+		(property "Reference" "J402"
 			(at 64.77 153.924 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9489,8 +9513,9 @@
 				(justify bottom)
 			)
 		)
-		(property "Value" "ENC"
+		(property "Value" "PinHeader_2x02"
 			(at 64.77 160.782 0)
+			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -9555,6 +9580,17 @@
 				)
 			)
 		)
+		(property "Function" "ENC"
+			(at 64.77 160.782 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify top)
+			)
+		)
 		(pin "4"
 			(uuid "b73373a7-4533-4bb3-87e9-76c5cb672d00")
 		)
@@ -9570,7 +9606,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "J6")
+					(reference "J402")
 					(unit 1)
 				)
 			)
@@ -9587,7 +9623,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "f1a74a78-8c45-485a-9bb0-08fd1f97b348")
-		(property "Reference" "Rd2"
+		(property "Reference" "R406"
 			(at 99.06 58.42 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9671,7 +9707,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rd2")
+					(reference "R406")
 					(unit 1)
 				)
 			)
@@ -9688,7 +9724,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "f3ce4cf4-44a2-4f4c-afc9-808704d5064a")
-		(property "Reference" "Rv4"
+		(property "Reference" "R418"
 			(at 65.278 111.76 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9774,7 +9810,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Rv4")
+					(reference "R418")
 					(unit 1)
 				)
 			)
@@ -9791,7 +9827,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "f5054413-2b05-481a-a1aa-946012faa48a")
-		(property "Reference" "Ra2"
+		(property "Reference" "R402"
 			(at 125.73 109.22 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9824,7 +9860,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C2907034.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C23162.html"
 			(at 123.19 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -9846,7 +9882,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C2907034"
+		(property "LCSC" "C23162"
 			(at 120.396 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -9857,7 +9893,7 @@
 				)
 			)
 		)
-		(property "MFPN" "FRC0603F4701TS"
+		(property "MFPN" "0603WAF4701T5E"
 			(at 120.396 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -9877,7 +9913,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Ra2")
+					(reference "R402")
 					(unit 1)
 				)
 			)
@@ -9894,7 +9930,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "f58d4259-29c3-4703-a810-66315e914274")
-		(property "Reference" "Ri1"
+		(property "Reference" "R411"
 			(at 136.906 46.99 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9979,7 +10015,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Ri1")
+					(reference "R411")
 					(unit 1)
 				)
 			)
@@ -9997,7 +10033,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "fd60dc13-9048-4077-98e6-a48dcc41c167")
-		(property "Reference" "Cb2"
+		(property "Reference" "C404"
 			(at 62.738 125.73 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -10083,7 +10119,7 @@
 		(instances
 			(project "osc-dev-v006"
 				(path "/6062e7d2-0c72-467e-b49c-6387ba053e09/61206fd6-d342-4deb-8154-766226a761fd"
-					(reference "Cb2")
+					(reference "C404")
 					(unit 1)
 				)
 			)
