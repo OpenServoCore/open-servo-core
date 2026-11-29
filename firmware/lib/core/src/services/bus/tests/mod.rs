@@ -1845,3 +1845,123 @@ fn a_common_block_write_leaves_the_kernel_configuration_alone() {
     });
     assert_eq!(shared.config_seq(), 0);
 }
+
+// --- A mode change resets the goals -----------------------------------------
+
+/// Current mode with every goal off its rest, the stops at 128..3760, the
+/// cap at 901, the estimate at `theta_q16`.
+fn left_behind(shared: &Shared, torque: bool, theta_q16: i32) {
+    use crate::Mode;
+    shared.table.with_mut(|t| {
+        t.config.limits.current_limit_counts = 901;
+        t.config.pos_phys.pos_min_phys_counts = 128;
+        t.config.pos_phys.pos_max_phys_counts = 3760;
+        let l = &mut t.control.lifecycle;
+        l.torque_enable = torque;
+        l.mode = Mode::Current;
+        l.goal_duty = 500;
+        l.goal_current = -84;
+        l.goal_velocity = -449;
+        l.goal_position = 2000;
+        t.telemetry.estimates.theta_hat_q16 = theta_q16;
+    });
+}
+
+/// (goal_duty, goal_current, goal_velocity, goal_position).
+fn goals(shared: &Shared) -> (i16, i16, i32, i32) {
+    shared.table.with(|t| {
+        let l = &t.control.lifecycle;
+        (
+            l.goal_duty,
+            l.goal_current,
+            l.goal_velocity,
+            l.goal_position,
+        )
+    })
+}
+
+/// A committed write that changes `mode`, torque on or off, from a WRITE
+/// or a GWRITE's silent slice: `goal_duty`, `goal_current` and
+/// `goal_velocity` read 0 and `goal_position` the present position, the
+/// estimate rounded to the count and held inside the physical stops.
+#[test]
+fn a_mode_change_resets_every_goal_it_does_not_carry() {
+    use crate::Mode;
+    use crate::regions::control::addr::lifecycle::MODE;
+    let at = |c: i32| c << 16;
+    for torque in [false, true] {
+        for may_reply in [true, false] {
+            for (theta_q16, seed) in [
+                (at(1234) + 0x9000, 1235),
+                (at(1234) + 0x7000, 1234),
+                (at(100), 128),
+                (at(4000), 3760),
+            ] {
+                let case = (torque, may_reply, theta_q16);
+                let shared = Shared::new();
+                left_behind(&shared, torque, theta_q16);
+                let mut staged = StagedWrites::new();
+                go(
+                    &shared,
+                    &mut staged,
+                    write(MODE, &[Mode::Position as u8], false),
+                    may_reply,
+                );
+                assert_eq!(
+                    shared.table.with(|t| t.control.lifecycle.mode),
+                    Mode::Position,
+                    "{case:?}"
+                );
+                assert_eq!(goals(&shared), (0, 0, 0, seed), "{case:?}");
+            }
+        }
+    }
+}
+
+/// Held writes reach the rule at their COMMIT, as one set: a goal staged
+/// ahead of the mode survives it, and the goals no entry carries reset.
+/// This is the one frame sequence that carries a mode and a goal together:
+/// a single WRITE from `mode` to a goal crosses the reserved byte at
+/// 0x0D3, which refuses it with `access`.
+#[test]
+fn a_commit_keeps_the_goals_its_held_writes_carry() {
+    use crate::Mode;
+    use crate::regions::control::addr::lifecycle::{GOAL_CURRENT, MODE};
+    let shared = Shared::new();
+    left_behind(&shared, true, 1500 << 16);
+    let mut staged = StagedWrites::new();
+    let mut pending = None;
+    let mut reply = FakeReply::new();
+    let mut go = |req| pass(&shared, &mut staged, &mut pending, &mut reply, req);
+    let cap = 200i16.to_le_bytes();
+    go(write(GOAL_CURRENT, &cap, true));
+    go(write(MODE, &[Mode::Position as u8], true));
+    assert_eq!(
+        goals(&shared),
+        (500, -84, -449, 2000),
+        "staged, not committed"
+    );
+    go(Request::Commit);
+    assert_eq!(
+        shared.table.with(|t| t.control.lifecycle.mode),
+        Mode::Position
+    );
+    assert_eq!(goals(&shared), (0, 200, 0, 1500));
+}
+
+/// A write of the mode in force is no change: every goal stands.
+#[test]
+fn a_write_of_the_mode_in_force_resets_nothing() {
+    use crate::Mode;
+    use crate::regions::control::addr::lifecycle::MODE;
+    let shared = Shared::new();
+    left_behind(&shared, true, 1500 << 16);
+    let mut staged = StagedWrites::new();
+    go(
+        &shared,
+        &mut staged,
+        write(MODE, &[Mode::Current as u8], false),
+        true,
+    );
+    assert_eq!(goals(&shared), (500, -84, -449, 2000));
+}

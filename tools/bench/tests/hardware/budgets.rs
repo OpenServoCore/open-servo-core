@@ -748,8 +748,8 @@ fn openloop_sweep(b: &mut Bench, mid: i32) {
         }
     }
     write(b, GOAL_DUTY, &0i16.to_le_bytes());
-    write(b, GOAL_POSITION, &mid.to_le_bytes());
     write(b, MODE, &[Mode::Position as u8]);
+    write(b, GOAL_POSITION, &mid.to_le_bytes());
 }
 
 /// Run a drive, then centre and drop torque whatever happened in it.

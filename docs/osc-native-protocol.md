@@ -1080,6 +1080,33 @@ stall timer runs off the duty ceiling (sec 5.8), so with
 against a stop or a jam for longer than `stall_time_ticks` latches it
 unless a stall permit is live.
 
+**Goals at a mode change.** A committed write that changes `mode` puts
+every goal at rest before it stores, so the new mode starts from rest
+whatever an earlier mode left behind: `goal_duty`, `goal_current` and
+`goal_velocity` read 0, and `goal_position` reads the present position,
+`theta_hat_q16` rounded to the count (`(theta_hat_q16 + 0x8000) >> 16`,
+the rounding a host uses for the same goal) and held inside the
+physical stops, so writing it back is accepted. The new mode's own goal
+resets too: a mode entered again does not resume its old goal. A goal
+the same committed set carries lands over its rest value, so a host
+that wants a capped move or a speed writes it after the mode, or in the
+same COMMIT: the reset compares the last staged `mode` byte with the
+mode in force and runs ahead of the staged stores, whichever order they
+were staged in. A single WRITE cannot carry `mode` and a goal, since the
+span between them crosses a reserved byte and nacks `access`. A write of
+the mode already in force changes no goal, and torque plays no part:
+a goal left with torque off would act at the enable just as at the
+switch. The reset lands before the write, so no medium tick reads the
+new mode beside an old goal (unit
+`a_mode_change_resets_every_goal_it_does_not_carry`,
+`a_commit_keeps_the_goals_its_held_writes_carry`,
+`a_write_of_the_mode_in_force_resets_nothing`; DES
+`a_current_goal_left_behind_does_not_cap_the_next_position_move`,
+`entering_position_holds_where_the_last_mode_left_the_shaft`,
+`entering_velocity_holds_still_until_a_speed_is_written`,
+`entering_open_loop_drives_nothing_until_a_duty_is_written`,
+`a_current_goal_written_after_the_mode_caps_the_move`).
+
 **Drive polarity.** `drive_polarity` is a calibration fact: which way
 the motor turns the pot's counts under a positive drive. The firmware
 does not check it against the motor at run time. `osc-ident` finds it
@@ -1266,7 +1293,9 @@ linearizing a streamed `pos` takes the same step in raw counts first
 
 Every drive mode clamps against the same current band (control-theory
 "Limits"): the peak cap, the rail fold and
-`goal_current`, then the press fold and the directional endstop. The closed loops clamp their current reference;
+`goal_current`, then the press fold and the directional endstop. A mode
+change sets `goal_current` to 0, so a capped move writes the cap after the
+mode (sec 5.7). The closed loops clamp their current reference;
 OpenLoop, which has none, holds a duty ceiling against the band from
 the shunt alone, so a host-written `goal_duty` is a request the servo
 may refuse to apply in full. With the cap unset (0, sec 5.7) OpenLoop,
@@ -1313,7 +1342,8 @@ stands. The bound is that CONFIG pair, not the pot's `raw_min` /
 goal inside the physical stops but past a soft limit is stored as
 written, and the trajectory runs to the soft wall and rests there
 (unit `i32_withins_match_their_pairs_across_every_bound`,
-`goal_q16_is_where_the_profile_lands`).
+`goal_q16_is_where_the_profile_lands`). The goal a mode change seeds
+lies inside the physical stops (sec 5.7).
 
 **Stall permit.** `stall_permit` (bool, RW, `0x0D2` in CONTROL) lets
 the motor stall on purpose, which calibration needs to seat a hard
@@ -1329,7 +1359,8 @@ host's *request*; the *grant* is a lease the servo keeps:
   medium tick that sees the write, so 0.99 to 1.01 s. One span over
   `torque_enable` and `stall_permit` is judged as committed, so a
   single WRITE of `[1, mode, 1]` at `0x0D0` (`mode` sits between them)
-  enables, sets the mode and grants; a HOLD write grants at its COMMIT.
+  enables, sets the mode and grants, and puts the goals at rest when
+  `mode` changes (sec 5.7); a HOLD write grants at its COMMIT.
 - Each rewrite of true under torque restarts the lease from the
   rewrite. A host holding the permit rewrites it well inside the second
   (`osc-ident`'s stop finder does it every 250 ms).

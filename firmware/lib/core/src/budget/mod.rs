@@ -514,6 +514,16 @@ pub const fn body_mean(b: Body) -> u32 {
 pub const BUS_TOUCH: u32 = 23;
 pub const COMMIT_TOUCH: u32 = 12;
 
+/// E, on every committed WRITE, maximum and mean: the test for the `mode`
+/// byte its span lands (`mode_in` in bus dispatch), which a goal WRITE
+/// misses. A mode change's goal reset is a cold body no row is built from.
+/// Priced on the executed path of the release image with the fetch model
+/// ([`REFRESH`]): the test's six ops (a constant, two subtracts, a mask and
+/// two untaken branches) and the three register moves it adds around the
+/// store call, 2 HCLK each, 18, plus 10%, rounded up. The bench must refill
+/// the frame rows.
+pub const MODE_TEST: u32 = 20;
+
 /// Frame types, each the bus CPU of one exchange: every bus body from its
 /// break wake to the next frame's.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -553,15 +563,15 @@ impl Frame {
 /// goal rules and commit (37 us) plus 8 us. GreadSlot, E: Read32 plus the
 /// chain bookkeeping and reclaim deadline (15 us). ConfigWrite, E: Write
 /// plus [`CONFIG_COUNT`]. Each with [`BUS_TOUCH`], a Write's and a
-/// ConfigWrite's with [`COMMIT_TOUCH`] too.
+/// ConfigWrite's with [`COMMIT_TOUCH`] and [`MODE_TEST`] too.
 pub const fn frame(f: Frame) -> u32 {
     match f {
         Frame::Ping => 5520 + BUS_TOUCH,
         Frame::Read32 => 6000 + BUS_TOUCH,
         Frame::Read240 => 6240 + BUS_TOUCH,
-        Frame::Write => 8160 + BUS_TOUCH + COMMIT_TOUCH,
+        Frame::Write => 8160 + BUS_TOUCH + COMMIT_TOUCH + MODE_TEST,
         Frame::GreadSlot => 6720 + BUS_TOUCH,
-        Frame::ConfigWrite => 8160 + CONFIG_COUNT + BUS_TOUCH + COMMIT_TOUCH,
+        Frame::ConfigWrite => 8160 + CONFIG_COUNT + BUS_TOUCH + COMMIT_TOUCH + MODE_TEST,
     }
 }
 
@@ -581,9 +591,9 @@ pub const fn frame_mean(f: Frame) -> u32 {
         Frame::Ping => 5136 + BUS_TOUCH,
         Frame::Read32 => 5376 + BUS_TOUCH,
         Frame::Read240 => 5616 + BUS_TOUCH,
-        Frame::Write => 7152 + BUS_TOUCH + COMMIT_TOUCH,
+        Frame::Write => 7152 + BUS_TOUCH + COMMIT_TOUCH + MODE_TEST,
         Frame::GreadSlot => 6096 + BUS_TOUCH,
-        Frame::ConfigWrite => 7152 + CONFIG_COUNT + BUS_TOUCH + COMMIT_TOUCH,
+        Frame::ConfigWrite => 7152 + CONFIG_COUNT + BUS_TOUCH + COMMIT_TOUCH + MODE_TEST,
     }
 }
 

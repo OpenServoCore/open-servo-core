@@ -10,6 +10,7 @@ use osc_protocol::wire::{Id, MAX_PAYLOAD, MgmtOp, ResultCode};
 use crate::kernel;
 use crate::persist::{CALIB_LEN, CONFIG_LEN, PROFILE_LEN, StoreError};
 use crate::regions::burst::state as burst_state;
+use crate::regions::control::addr::lifecycle::MODE;
 use crate::regions::hooks::ControlTableHooks;
 use crate::regions::{
     CALIB_BASE_ADDR, CALIB_REGION_SIZE, CONFIG_BASE_ADDR, CONFIG_REGION_SIZE, PROFILE_BASE_ADDR,
@@ -24,6 +25,15 @@ use control_table::STAGE_ENTRY_CAP;
 /// configuration count (`Shared::config_commit_begin`).
 fn reaches_the_kernel(addr: u16, len: u16) -> bool {
     addr < kernel::SPAN_END && addr + len > kernel::SPAN_START
+}
+
+/// The `mode` byte a write `[addr, ..)` of `head` then `tail` lands, if it
+/// covers it.
+fn mode_in(addr: u16, head: &[u8], tail: &[u8]) -> Option<u8> {
+    let off = MODE.wrapping_sub(addr) as usize;
+    head.get(off)
+        .or_else(|| tail.get(off.wrapping_sub(head.len())))
+        .copied()
 }
 
 /// Map a control-table write/stage failure onto an osc-native result code
@@ -170,6 +180,9 @@ impl Dispatch for Dispatcher<'_> {
         let (head, tail) = unsafe { (&*head, &*tail) };
         let len = (head.len() + tail.len()) as u16;
         let config = reaches_the_kernel(addr, len);
+        if let Some(mode) = mode_in(addr, head, tail) {
+            self.shared.goals_at_rest_before(mode);
+        }
         if config {
             self.shared.config_commit_begin();
         }
@@ -465,10 +478,15 @@ impl Dispatcher<'_> {
         // hooks fire on the applied values (apply-then-events, mirroring write).
         let mut spans: Vec<(u16, u16), STAGE_ENTRY_CAP> = Vec::new();
         let mut config = false;
+        let mut mode = None;
         for (addr, data) in self.staged.iter_all() {
             let len = data.len() as u16;
             config |= reaches_the_kernel(addr, len);
+            mode = mode_in(addr, data, &[]).or(mode);
             let _ = spans.push((addr, len));
+        }
+        if let Some(mode) = mode {
+            self.shared.goals_at_rest_before(mode);
         }
         // one count pair per frame: every span of the COMMIT is one set
         if config {
