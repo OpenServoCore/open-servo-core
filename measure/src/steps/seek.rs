@@ -1,8 +1,8 @@
 //! The stop finder's decisions, pure: fed the pot at each poll, it gives
 //! the duty for the next poll period, a seat to take the seated bursts
 //! at, or its end. Approaches alternate between the stops, the low one
-//! first, until each stop has two seats; then a drive to the middle of
-//! the two.
+//! first, until each stop has three seats (plan sec 2.3); then a drive to
+//! the middle of the two.
 //!
 //! An approach drives toward its stop at the approach duty with the stall
 //! permit held, and that duty is never raised: a soft stopper gives under
@@ -11,9 +11,9 @@
 //! within the still band of its median is still. Still after at least
 //! [`TRAVEL_MIN_COUNTS`] of the leg's travel is seated: the duty backs
 //! down to the seat duty toward the stop for [`HOLD_S`], and the median of
-//! the last [`READ_S`] is the stop's reading; a stop read more than
-//! [`WALK_MAX_COUNTS`] from its earlier seat ends all pressing. Still
-//! short of that travel on the first approach means the start was at or
+//! the last [`READ_S`] is the stop's reading. Every seat planned is
+//! pressed and read: a seat's walk off the same stop's first seat is
+//! recorded, never judged. Still short of that travel on the first approach means the start was at or
 //! by that stop: no seat, and the finder leaves for the other one. On a
 //! later approach it is a shaft blocked between the stops.
 //!
@@ -28,8 +28,9 @@
 //! on one more poll period at the duty in force, and is counted as an odd
 //! read when the next poll is back inside.
 //!
-//! A refusal taken with the shaft at a seat it just read, the walk or a
-//! blocked approach, first drives off that stop by a leave: to the middle
+//! A refusal taken with the shaft at a seat it just read, a blocked
+//! approach or the approaches spent, first drives off that stop by a
+//! leave: to the middle
 //! when both stops are known, else [`CLEAR_COUNTS`] off it. Every other
 //! refusal stops at once.
 //!
@@ -48,23 +49,25 @@ pub const READ_S: f64 = 0.100;
 /// [`STILL_MIN_COUNTS`].
 pub const STILL_SD: f64 = 3.0;
 pub const STILL_MIN_COUNTS: f64 = 3.0;
-/// Travel an approach must make before a still shaft is a seat, counts:
-/// the deprecated `ident` finder's `SEEK_TRAVEL_MIN`. A few counts of
-/// elastic wind-up at a stop pass any stillness test, and a finder that
-/// takes them for travel seats against the stop it started on.
+/// Travel an approach must make before a still shaft is a seat, counts.
+/// A few counts of elastic wind-up at a stop pass any stillness test, and
+/// a finder that takes them for travel seats against the stop it started
+/// on.
 pub const TRAVEL_MIN_COUNTS: f64 = 100.0;
 pub const LEAVE_COUNTS: f64 = 150.0;
 /// How far a refusal's leave drives off a stop when the other is not
 /// known, counts.
 pub const CLEAR_COUNTS: f64 = 4.0 * LEAVE_COUNTS;
 pub const LEG_MAX_S: f64 = 30.0;
+/// The table step's reach of a stop: a still shaft within this of the
+/// stop's reading, counts.
 pub const WALK_MAX_COUNTS: f64 = 10.0;
 /// A leg whose shaft falls back this far from the farthest it got toward
 /// its end runs the wrong way.
 pub const WRONG_WAY_COUNTS: f64 = LEAVE_COUNTS;
-pub const SEATS_A_STOP: usize = 2;
+pub const SEATS_A_STOP: usize = 3;
 /// The most approaches a run makes: one that finds the start at a stop,
-/// then two seats a stop.
+/// then [`SEATS_A_STOP`] seats a stop.
 pub const APPROACHES_MAX: usize = 1 + 2 * SEATS_A_STOP;
 const Q15: f64 = 32768.0;
 
@@ -181,7 +184,7 @@ pub struct Seat {
     pub pos: f64,
     /// The reading's spread over the same rows, counts.
     pub range: f64,
-    /// Off the same stop's earlier seat, counts.
+    /// Off the same stop's first seat, counts.
     pub walk: Option<f64>,
 }
 
@@ -189,7 +192,6 @@ pub struct Seat {
 pub enum Refusal {
     DeadPot,
     TimeOut,
-    Walked,
     Blocked,
     WrongWay,
 }
@@ -221,13 +223,13 @@ pub enum Act {
     Stopped { kind: Refusal, why: String },
 }
 
-struct Window {
+pub(crate) struct Window {
     t0: f64,
     rows: Vec<f64>,
 }
 
 impl Window {
-    fn new(t0: f64, pos: f64) -> Self {
+    pub(crate) fn new(t0: f64, pos: f64) -> Self {
         Window {
             t0,
             rows: vec![pos],
@@ -235,13 +237,18 @@ impl Window {
     }
 
     /// Whether the window is complete at `t`, and if so still.
-    fn judge(&mut self, t: f64, pos: f64, band: f64) -> Option<bool> {
+    pub(crate) fn judge(&mut self, t: f64, pos: f64, band: f64) -> Option<bool> {
         self.rows.push(pos);
         if t - self.t0 < WINDOW_S - 1e-9 {
             return None;
         }
         let m = median(&self.rows)?;
         Some(self.rows.iter().all(|x| (x - m).abs() <= band))
+    }
+
+    /// The readings' median.
+    pub(crate) fn median(&self) -> Option<f64> {
+        median(&self.rows)
     }
 }
 
@@ -301,11 +308,42 @@ pub struct Seek {
     raises: Vec<LeaveRaise>,
     path: Vec<String>,
     refused: Option<(Refusal, String)>,
+    /// The stop approached first, the seats each stop needs (low, high),
+    /// and a stop's place known without a seat.
+    first: Stop,
+    need: [usize; 2],
+    known: [Option<f64>; 2],
+}
+
+fn index(s: Stop) -> usize {
+    match s {
+        Stop::Low => 0,
+        Stop::High => 1,
+    }
 }
 
 impl Seek {
+    /// A resume's re-seat: one seat at `stop`, approached first, then a
+    /// leave to the middle of that seat and the other stop's known place,
+    /// `other_at`; no other stop is pressed.
+    pub fn reseat(cfg: SeekCfg, stop: Stop, other_at: f64) -> Self {
+        let mut s = Seek::new(cfg);
+        s.first = stop;
+        s.need = [0, 0];
+        s.need[index(stop)] = 1;
+        s.known[index(other(stop))] = Some(other_at);
+        s
+    }
+
+    fn reseating(&self) -> bool {
+        self.need != [SEATS_A_STOP; 2]
+    }
+
     pub fn new(cfg: SeekCfg) -> Self {
         Seek {
+            first: Stop::Low,
+            need: [SEATS_A_STOP; 2],
+            known: [None; 2],
             cfg,
             phase: Phase::Idle,
             window: Window::new(0.0, 0.0),
@@ -401,9 +439,10 @@ impl Seek {
             .collect()
     }
 
-    /// The middle of the stops, once each has a seat.
+    /// The middle of the stops, once each has a seat or a known place.
     fn middle(&self) -> Option<f64> {
-        Some((median(&self.seats_at(Stop::Low))? + median(&self.seats_at(Stop::High))?) / 2.0)
+        let at = |s: Stop| median(&self.seats_at(s)).or(self.known[index(s)]);
+        Some((at(Stop::Low)? + at(Stop::High)?) / 2.0)
     }
 
     fn stop(&mut self, kind: Refusal, why: String) -> Act {
@@ -514,7 +553,7 @@ impl Seek {
             return self.stop(Refusal::DeadPot, dead(pos));
         }
         self.start = Some(pos);
-        self.approach(Stop::Low, t, pos)
+        self.approach(self.first, t, pos)
     }
 
     /// The leg's checks common to every drive: the pot reads, the leg is
@@ -671,17 +710,6 @@ impl Seek {
             range,
             walk,
         });
-        if let Some(w) = walk.filter(|w| w.abs() > WALK_MAX_COUNTS) {
-            return self.refuse_off(
-                Refusal::Walked,
-                format!(
-                    "seat {n} reads the {} stop at {read:.0}, {w:+.0} counts off its earlier seat, over {WALK_MAX_COUNTS}: a stopper that yields, or a stall that was no stop. All pressing ends; check the horn and the stop for damage, then {HANDS}",
-                    stop.word()
-                ),
-                t,
-                pos,
-            );
-        }
         self.path.push(format!(
             "seat {n}: the {} stop reads {read:.0} (the median of the last {READ_S} s){}",
             stop.word(),
@@ -767,7 +795,12 @@ impl Seek {
                 );
             }
             if end == End::Approach {
-                return self.approach(to, t, pos);
+                let next = if self.reseating() && self.seats_at(to).len() >= self.need[index(to)] {
+                    from
+                } else {
+                    to
+                };
+                return self.approach(next, t, pos);
             }
             self.path
                 .push(format!("at {pos:.0}, the middle of the stops: zero"));
@@ -833,7 +866,7 @@ impl Seek {
         };
         let done = [Stop::Low, Stop::High]
             .iter()
-            .all(|s| self.seats_at(*s).len() >= SEATS_A_STOP);
+            .all(|s| self.seats_at(*s).len() >= self.need[index(*s)]);
         let end = match self.middle().filter(|_| done) {
             Some(m) => End::Center(m),
             None => End::Approach,
@@ -1000,8 +1033,12 @@ mod tests {
     /// The machine run on `shaft` to its end, polled every POLL_S; each
     /// seat's bursts take a second, then the stopper walks if it does.
     fn run(shaft: &mut Shaft) -> Ran {
+        run_on(shaft, Seek::new(cfg()))
+    }
+
+    /// [`run`] with the machine `m`.
+    fn run_on(shaft: &mut Shaft, mut m: Seek) -> Ran {
         let c = cfg();
-        let mut m = Seek::new(c.clone());
         let mut t = 0.0;
         let mut duties = Vec::new();
         let mut act = m.start(t, shaft.read());
@@ -1064,15 +1101,48 @@ mod tests {
         );
     }
 
+    /// A resume's re-seat presses the high stop once at the approach duty,
+    /// reads one seat there, and leaves to the middle of that seat and the
+    /// low stop's known place, at it from above; started at the high stop,
+    /// it leaves it and comes back. The low stop is never pressed.
     #[test]
-    fn four_seats_alternate_the_stops_and_end_at_the_middle() {
+    fn a_reseat_presses_the_high_stop_once_and_ends_at_the_middle() {
+        for (start, approaches) in [(2000.0, 1), (3626.0, 2)] {
+            let mut s = Shaft::bench();
+            s.pos = start;
+            let r = run_on(&mut s, Seek::reseat(cfg(), Stop::High, 432.0));
+            let m = &r.m;
+            assert!(m.finished(), "{:?}", m.path());
+            assert_eq!(m.approaches(), approaches, "{:?}", m.path());
+            assert!(seats(m, Stop::Low).is_empty(), "{:?}", m.path());
+            let high = seats(m, Stop::High);
+            assert_eq!(high.len(), 1, "{:?}", m.path());
+            assert!((high[0] - 3626.0).abs() <= 2.0, "{high:?}");
+            assert!(
+                m.legs()
+                    .iter()
+                    .filter(|l| l.kind == LegKind::Approach)
+                    .all(|l| l.toward == Stop::High),
+                "{:?}",
+                m.legs()
+            );
+            presses_at_most_the_approach(&r);
+            let mid = (432.0 + high[0]) / 2.0;
+            // the leave off the high stop ends as it reaches the middle
+            assert!(s.pos <= mid && s.pos >= mid - 200.0, "{} {mid}", s.pos);
+        }
+    }
+
+    #[test]
+    fn six_seats_alternate_the_stops_and_end_at_the_middle() {
         let mut s = Shaft::bench();
         let r = run(&mut s);
         let m = &r.m;
         assert!(m.finished(), "{:?}", m.path());
-        assert_eq!(m.approaches(), 4);
+        assert_eq!(m.approaches(), 6);
         let order: Vec<Stop> = m.seats().iter().map(|x| x.stop).collect();
-        assert_eq!(order, [Stop::Low, Stop::High, Stop::Low, Stop::High]);
+        use Stop::{High, Low};
+        assert_eq!(order, [Low, High, Low, High, Low, High]);
         for (stop, want) in [(Stop::Low, 432.0), (Stop::High, 3626.0)] {
             assert!(
                 seats(m, stop).iter().all(|p| (p - want).abs() <= 1.0),
@@ -1088,14 +1158,15 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                Approach, Leave, Approach, Leave, Approach, Leave, Approach, Center
+                Approach, Leave, Approach, Leave, Approach, Leave, Approach, Leave, Approach,
+                Leave, Approach, Center
             ]
         );
     }
 
     /// The bench servo's low stop: first contact at 108, and any press at
     /// the ceiling carries the shaft on to a blind 4. Never raised, the
-    /// approach seats at 108 both times.
+    /// approach seats at 108 every time.
     #[test]
     fn a_soft_stop_is_seated_at_its_contact() {
         let c = cfg();
@@ -1107,7 +1178,7 @@ mod tests {
         let r = run(&mut s);
         assert!(r.m.finished(), "{:?}", r.m.path());
         let low = seats(&r.m, Stop::Low);
-        assert_eq!(low.len(), 2);
+        assert_eq!(low.len(), SEATS_A_STOP);
         assert!(low.iter().all(|p| (p - 108.0).abs() <= 1.0), "{low:?}");
         presses_at_most_the_approach(&r);
         assert!(
@@ -1118,7 +1189,7 @@ mod tests {
     }
 
     /// A start resting at the low stop: the first approach goes still with
-    /// no travel, takes no seat, and leaves; two good seats a stop follow,
+    /// no travel, takes no seat, and leaves; three good seats a stop follow,
     /// the high stop first. A start 300 counts above the low stop travels
     /// enough and seats there first.
     #[test]
@@ -1132,7 +1203,8 @@ mod tests {
         assert!(m.finished(), "{:?}", m.path());
         assert_eq!(m.approaches(), APPROACHES_MAX);
         let order: Vec<Stop> = m.seats().iter().map(|x| x.stop).collect();
-        assert_eq!(order, [Stop::High, Stop::Low, Stop::High, Stop::Low]);
+        use Stop::{High, Low};
+        assert_eq!(order, [High, Low, High, Low, High, Low]);
         assert!(seats(m, Stop::Low).iter().all(|p| (p - 432.0).abs() <= 1.0));
         assert!(
             m.path().iter().any(|p| p.contains("no seat there")),
@@ -1149,7 +1221,7 @@ mod tests {
         };
         let r = run(&mut s);
         assert!(r.m.finished(), "{:?}", r.m.path());
-        assert_eq!(r.m.approaches(), 4);
+        assert_eq!(r.m.approaches(), 6);
         assert_eq!(r.m.seats()[0].stop, Stop::Low);
         assert!(
             seats(&r.m, Stop::Low)
@@ -1195,53 +1267,65 @@ mod tests {
         assert!(low.iter().all(|p| (p - 1900.0).abs() <= 1.0), "{low:?}");
     }
 
-    /// A stopper that walks 15 counts: seat 3 refuses, all pressing ends,
-    /// and the horn is first driven off the stop to the middle.
+    /// A stopper that walks 15 counts: every seat planned is pressed and
+    /// read, the walk recorded on each later seat of that stop, and the
+    /// drive ends at the middle of the seats' medians.
     #[test]
-    fn a_stopper_that_walks_refuses_off_the_stop() {
+    fn a_stopper_that_walks_is_seated_six_times_and_its_walk_recorded() {
         let mut s = Shaft {
             walk: -15.0,
             ..Shaft::bench()
         };
         let r = run(&mut s);
-        assert_eq!(refusal(&r.m), Refusal::Walked);
-        assert_eq!(r.m.seats().len(), 3);
-        let why = &r.m.refused().expect("refused").1;
+        assert!(r.m.finished(), "{:?}", r.m.path());
+        assert!(matches!(r.last, Act::Done), "{:?}", r.last);
+        assert_eq!(r.m.seats().len(), 2 * SEATS_A_STOP);
+        let low: Vec<&Seat> = r.m.seats().iter().filter(|x| x.stop == Stop::Low).collect();
         assert!(
-            why.contains("-15 counts")
-                && why.contains("All pressing ends")
-                && why.contains("driven off the low stop first"),
-            "{why}"
+            (low[0].pos - 432.0).abs() <= 1.0 && low[0].walk.is_none(),
+            "{low:?}"
         );
-        let mid = (417.0 + 432.0) / 2.0 / 2.0 + 3626.0 / 2.0;
+        for x in &low[1..] {
+            assert!((x.pos - 417.0).abs() <= 1.0, "{x:?}");
+            assert!(x.walk.is_some_and(|w| (w + 15.0).abs() <= 2.0), "{x:?}");
+        }
+        assert!(
+            r.m.path()
+                .iter()
+                .any(|p| p.starts_with("seat 3:") && p.contains("-15 counts off its earlier seat")),
+            "{:?}",
+            r.m.path()
+        );
+        let mid = (417.0 + 3626.0) / 2.0;
         assert!(
             (s.pos - mid).abs() < 50.0,
             "near the middle: {} against {mid}",
             s.pos
         );
-        let last = r.m.legs().last().expect("legs");
-        assert_eq!(last.kind, LegKind::Center);
-        assert!(matches!(
-            r.last,
-            Act::Stopped {
-                kind: Refusal::Walked,
-                ..
-            }
-        ));
+        assert_eq!(r.m.legs().last().expect("legs").kind, LegKind::Center);
         presses_at_most_the_approach(&r);
+    }
 
-        // the same, the shaft stuck at the stop: the leave off it fails,
-        // and the refusal says the horn was left there
+    /// A low stop that walks 15 counts and holds the shaft once met
+    /// there: seat 3 is read, then the leave rises to the ceiling and
+    /// refuses there, the horn left at the stop.
+    #[test]
+    fn a_shaft_stuck_at_a_stop_refuses_at_the_ceiling() {
         let mut s = Shaft {
             walk: -15.0,
             freeze: true,
             ..Shaft::bench()
         };
         let r = run(&mut s);
-        assert_eq!(refusal(&r.m), Refusal::Walked);
+        assert_eq!(refusal(&r.m), Refusal::Blocked);
         let why = &r.m.refused().expect("refused").1;
-        assert!(why.contains("the horn was left at the low stop"), "{why}");
-        assert!((s.pos - 417.0).abs() <= 1.0);
+        assert!(
+            why.contains("does not leave the low stop at the ceiling") && why.contains(HANDS),
+            "{why}"
+        );
+        assert_eq!(r.m.seats().len(), 3);
+        assert!((s.pos - 417.0).abs() <= 1.0, "{}", s.pos);
+        presses_at_most_the_approach(&r);
     }
 
     #[test]
@@ -1304,7 +1388,7 @@ mod tests {
         let m = &r.m;
         assert!(s.spiked);
         assert!(m.finished(), "{:?}", m.path());
-        assert_eq!(m.seats().len(), 4);
+        assert_eq!(m.seats().len(), 2 * SEATS_A_STOP);
         let odd = m.odd_reads();
         assert_eq!(odd.len(), 1, "{odd:?}");
         let o = &odd[0];

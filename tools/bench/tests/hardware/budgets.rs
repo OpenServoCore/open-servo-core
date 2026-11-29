@@ -67,16 +67,16 @@ use osc_servo_core::budget::probe::{
 };
 use osc_servo_core::budget::{Frame, PHASES, Regime, TICKS_PER_US, WINDOW_TICKS};
 use osc_servo_core::kernel::HEALTH_LOST_MAX;
-use osc_servo_core::regions::config::addr::common::MODEL_NUMBER;
 use osc_servo_core::regions::control::addr::lifecycle::{
     GOAL_DUTY, GOAL_POSITION, MODE, TORQUE_ENABLE,
 };
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::identity::addr::common::MODEL_NUMBER;
 use osc_servo_core::regions::telemetry::addr::estimates::THETA_HAT_Q16;
-use osc_servo_core::regions::telemetry::addr::tick::{CURRENT_RAW, POS, SAMPLE_TICK};
-use osc_servo_core::regions::telemetry_ext::addr::health::{
+use osc_servo_core::regions::telemetry::addr::health::{
     STACK_FREE_MIN, TEL_DROP_COUNT, TICK_LOST_COUNT, TICK_OVER_COUNT,
 };
+use osc_servo_core::regions::telemetry::addr::tick::{CURRENT_RAW, POS, SAMPLE_TICK};
 use serial_test::serial;
 
 use crate::support::{Bench, DRIVE_CHECK_DUTY_Q15, bench};
@@ -274,7 +274,7 @@ fn kernel_and_bus_stay_inside_their_budgets() {
     // the chunks validate as plain bytes.
     let mut block = SIX_FIELDS.to_le_bytes().to_vec();
     block.extend_from_slice(&0u16.to_le_bytes());
-    let arm10 = build_write(id, CHUNK0_ADDR, &block);
+    let arm10 = build_write(id, TEL_CHUNK0_ADDR, &block);
     let arm2 = build_write(id, TEL_COUNT, &0u16.to_le_bytes());
     let polled: [(&'static str, Frame, &[u8]); 6] = [
         ("ping", Frame::Ping, &ping),

@@ -1,0 +1,110 @@
+{
+ "pass-1.sweep.csv.gz": {
+  "from": "osc-dev-v006-bringup captures/ident-slice2/A/pass-1/sweep.csv",
+  "sha1": "8499c18ead0dd2be3fcf9ada35094301d5ca0510",
+  "rows": "segments 1 and 3, every row",
+  "columns": [
+   "seg",
+   "dir",
+   "tick",
+   "pos",
+   "duty_counts",
+   "current_raw"
+  ]
+ },
+ "pass-2.sweep.csv.gz": {
+  "from": "osc-dev-v006-bringup captures/ident-slice2/A/pass-2/sweep.csv",
+  "sha1": "dc00b53b2fda0feb7786299885674f1c0a39e2a5",
+  "rows": "segments 1 and 3, every row",
+  "columns": [
+   "seg",
+   "dir",
+   "tick",
+   "pos",
+   "duty_counts",
+   "current_raw"
+  ]
+ },
+ "lookup-of-record.csv": {
+  "from": "notebooks stages/4-estimators/position/results/mg90-d__dev-v006-2A-D.lookup.csv",
+  "sha1": "fd812a50fba178b351cc5a895d9f0e0dc694584a",
+  "rows": "whole"
+ },
+ "widecodes.json.gz: crawl": {
+  "from": "notebooks telemetry/mg90-d__dev-v006-2A-D/pot-table/crawl-9, chains.csv's 15 folders, the hold segments' raw pot codes",
+  "sha1": "704c571571a2658d33bad339c9bdaa2ce4cc3995",
+  "sweeps_sha1": "865a998eb0b6cd3aab5d1bf69106fdda02218cd4",
+  "rows": "histograms, even and odd folders by their index apart"
+ },
+ "widecodes.json.gz: ladder": {
+  "from": "notebooks telemetry/mg90-d__dev-v006-2A-D/ladder/low-1, cycles.csv's 51 folders, the hold segments' raw pot codes",
+  "sha1": "d477ea3255bdb3dc252da95e358b5e821b910756",
+  "sweeps_sha1": "378950db0f18ef753c50dffef13bc3e2fa747d5a",
+  "rows": "histograms, even and odd folders by their index apart"
+ },
+ "stop-rungs.csv.gz": {
+  "from": "osc-dev-v006-bringup captures/ident-table-gate/t1/00000000ffffffff76e5bc220ef6abcd/20261125T063717Z/captures/table/{07,13,15}-raw.csv.gz",
+  "sha1": {
+   "07": "dac1d514963481b78eae85449e12dc0aded76144",
+   "13": "72f5bd947ad926105ef5bf372085473982871e40",
+   "15": "44d56c371166ad23fd4acef1a3b3979ce71ba6b9"
+  },
+  "rows": "the last 6000 rows (0.3 s) of each drive capture: 07 the stop rung onto the low stop (108), 13 and 15 the two stop rungs onto the high stop (3726)",
+  "columns": [
+   "capture",
+   "tick",
+   "pos"
+  ]
+ },
+ "dead-low-stop.csv.gz": {
+  "from": "osc-dev-v006-bringup captures/dsr-gate/R/00000000ffffffff76e5bc220ef6abcd/20261127T040624Z/captures/table/05-raw.csv.gz",
+  "sha1": "75b71fcbf845215d015f1368ba0dd97f818c6e73",
+  "rows": "every row: rung 3 (pass 1 down, onto the low stop), the pot's low end dead",
+  "columns": [
+   "tick",
+   "pos",
+   "duty_counts",
+   "current_raw"
+  ],
+  "expected": "low-stop.expected.json (bringup kb/scratch/pot-holes scripts/fixtures.py)",
+  "counts_per_cycle": {
+   "value": 2.9696,
+   "from": "the run's table result (results/table.json), its counts over its cycles across the rung's free stretch"
+  }
+ },
+ "clean-low-stop.csv.gz": {
+  "from": "osc-dev-v006-bringup captures/ident-hunt/run4/R/00000000ffffffff76e5bc220ef6abcd/20261125T194450Z/captures/table/05-raw.csv.gz",
+  "sha1": "2e989d6fc3bfce80b83bfdaecc8f533ef60657ed",
+  "rows": "every row: rung 3 (pass 1 down, onto the low stop), the pot clean",
+  "columns": [
+   "tick",
+   "pos",
+   "duty_counts",
+   "current_raw"
+  ],
+  "expected": "low-stop.expected.json (bringup kb/scratch/pot-holes scripts/fixtures.py)",
+  "counts_per_cycle": {
+   "value": 5.6411,
+   "from": "the run's table result (results/table.json), its counts over its cycles across the rung's free stretch"
+  }
+ },
+ "fast-high-stop.csv.gz": {
+  "from": "osc-dev-v006-bringup captures/default-yield-gate/rerun-2/R2/00000000ffffffff76e5bc220ef6abcd/20261127T200853Z/captures/table/27-raw.csv.gz",
+  "sha1": "95f2179df30868d99f662147aa24ef66cf83adc8",
+  "rows": "every row: the table step's rung 14 (pass 4 up, onto the high stop), the four columns of a capture that holds more, a rung whose ripple a fixed 100..300 Hz seed band reads on a 131 Hz line",
+  "columns": [
+   "tick",
+   "pos",
+   "duty_counts",
+   "current_raw"
+  ],
+  "counts_per_cycle": {
+   "value": 4.3082,
+   "from": "the run's table result (results/table.json), its counts over its cycles across the rung's free stretch"
+  },
+  "table_counts_per_cycle": {
+   "value": 4.026,
+   "from": "the same table over the rung's placement samples"
+  }
+ }
+}

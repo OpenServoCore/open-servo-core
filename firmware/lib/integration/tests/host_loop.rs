@@ -8,7 +8,7 @@ use osc_integration::sim::{HOST_MARK_LAG_US, HostEvent, Sim, Source, assert_vali
 use osc_protocol::build;
 use osc_protocol::wire::{BaudRate, Id, Inst, Opcode, ResultCode, UID_LEN};
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_VELOCITY;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::tick::I_TICK_COUNTS;
 use osc_servo_core::tel::Chunks;
 
@@ -344,7 +344,7 @@ fn tel_burst_with_stalled_poll(stall_us: u64) -> osc_host::engine::Terminal {
     sim.attach_host();
     sim.add_servo(ID5);
     let mut p = [0u8; 16];
-    let n = build::write(&mut p, CHUNK0_ADDR, &ROW.to_le_bytes()).unwrap();
+    let n = build::write(&mut p, TEL_CHUNK0_ADDR, &ROW.to_le_bytes()).unwrap();
     sim.host_submit(Command::Exchange {
         id: Id::new(ID5),
         inst: Inst::instruction(Opcode::Write, 0),

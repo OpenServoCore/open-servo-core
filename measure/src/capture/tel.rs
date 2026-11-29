@@ -150,7 +150,7 @@ impl Line {
     pub fn admit(&self, layout: Layout) -> Result<(), Refused> {
         if self.baud != tel::BAUD {
             return Err(Refused(format!(
-                "identification captures on TEL bursts, which a servo streams at {} Mbaud only, and the bus runs at {} kbaud: move the bus to 3M (`osc baud 3000000`), on a short cable with good contacts",
+                "identification captures on TEL bursts, which a servo streams at {} Mbaud only, and the bus runs at {} kbaud: move the bus to 3M (`osc-bus baud 3000000`), on a short cable with good contacts; that move is volatile, and a run reboots the servo, after which this tool moves it back to 3M",
                 tel::BAUD.as_hz() / 1_000_000,
                 self.baud.as_hz() / 1000
             )));
@@ -174,9 +174,10 @@ impl Line {
     }
 }
 
-/// The identity block, read only.
+/// The identity block and the bus rate, read only; the rate stands behind
+/// the servo's layout (`Client::check_layout`).
 pub async fn line<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<Line, Error> {
-    let n = BAUD_RATE_IDX + 1 - CAPABILITY_FLAGS;
+    let n = TEL_ROW_BYTES_MAX + 1 - CAPABILITY_FLAGS;
     let raw = c.read(id, CAPABILITY_FLAGS, n).await?;
     let short = || Error::Link(osc_client::LinkError::Desync("short identity read".into()));
     let at = |addr: u16| raw.get((addr - CAPABILITY_FLAGS) as usize).copied();
@@ -185,7 +186,12 @@ pub async fn line<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<Line, Error> {
             .and_then(|b| b.try_into().ok())
             .ok_or_else(short)?,
     );
-    let idx = at(BAUD_RATE_IDX).ok_or_else(short)?;
+    c.check_layout(id).await?;
+    let idx = *c
+        .read(id, BAUD_RATE_IDX, 1)
+        .await?
+        .first()
+        .ok_or_else(short)?;
     let baud = BaudRate::from_idx(idx).ok_or_else(|| {
         Error::Link(osc_client::LinkError::Desync(format!(
             "baud_rate_idx {idx}"
@@ -374,9 +380,9 @@ pub async fn stream_with<P: Pipe>(
 }
 
 /// The arm's address and bytes: the chunks of `layout` and the count, one
-/// 10 B run from `chunk0_addr`.
+/// 10 B run from `tel_chunk0_addr`.
 fn arm(d: &Descriptor, layout: Layout, rows: u16) -> Result<(u16, Vec<u8>), Error> {
-    let chunk0 = field(d, "chunk0_addr")?.addr;
+    let chunk0 = field(d, "tel_chunk0_addr")?.addr;
     if chunk0 + 4 * tel::CHUNKS_MAX as u16 != field(d, "tel_count")?.addr {
         return Err(Error::Descriptor(
             "tel_count does not follow the chunks".into(),
@@ -452,6 +458,7 @@ async fn carry<P: Pipe>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::rows::telemetry as t;
     use crate::capture::rows::{RowFields, csv_header, csv_rows};
     use osc_protocol::tel::encode_stream_head;
     use osc_servo_core::tel::STREAM_HDR;
@@ -464,7 +471,6 @@ mod tests {
                 table[addr as usize..addr as usize + w].copy_from_slice(&v.to_le_bytes()[..w]);
             }
         };
-        use crate::capture::rows::telemetry as t;
         let u = |v: Option<u16>| v.map(i32::from);
         let i = |v: Option<i16>| v.map(i32::from);
         put(t::POS.addr, u(f.pos), 2);
@@ -562,7 +568,10 @@ mod tests {
     }
 
     /// Trimmed from committed notebook captures (testdata/captures/sources.json):
-    /// the raw row of an open-loop ladder, and the rest row.
+    /// the raw row of an open-loop ladder, and the rest row. The rest row is
+    /// re-laid from a capture of the older row with `vref_raw`: that column
+    /// emptied, `vmotor_b` a copy of `vmotor_a`; a capture of the new row
+    /// replaces it at the bench gate.
     #[test]
     fn golden_rows_match_a_committed_capture() {
         round_trip("raw-row.sweep.csv", Layout::Raw, 64);
@@ -587,7 +596,7 @@ mod tests {
 
     #[test]
     fn a_missing_frame_leaves_a_seq_hole_and_a_tick_jump() {
-        let pos = Chunks::one(0x238, 2);
+        let pos = Chunks::one(t::POS.addr, 2);
         let mut a = StreamAssembler::new(pos, 0).expect("arms");
         let mut out = Vec::new();
         for seq in [0u8, 1, 3] {
@@ -606,7 +615,7 @@ mod tests {
     /// stamp tells.
     #[test]
     fn dropped_rows_jump_the_ticks_not_the_seq() {
-        let pos = Chunks::one(0x238, 2);
+        let pos = Chunks::one(t::POS.addr, 2);
         let mut a = StreamAssembler::new(pos, 0).expect("arms");
         let mut out = Vec::new();
         a.push(true, false, &payload(0, false, 7, 16), &mut out);
@@ -633,7 +642,7 @@ mod tests {
 
     #[test]
     fn the_stamps_unwrap_across_the_u16() {
-        let pos = Chunks::one(0x238, 2);
+        let pos = Chunks::one(t::POS.addr, 2);
         let mut a = StreamAssembler::new(pos, 0).expect("arms");
         let mut out = Vec::new();
         for k in 0..258u64 {

@@ -5,7 +5,7 @@
 use heapless::Vec;
 
 use osc_protocol::FrameBytes;
-use osc_protocol::table::STATUS_FLAG_CONFIG_DIRTY;
+use osc_protocol::table::STATUS_FLAG_UNSAVED;
 use osc_protocol::wire::{MgmtOp, ResultCode};
 
 use crate::regions::CONTROL_BASE_ADDR;
@@ -155,8 +155,8 @@ fn enable_torque(shared: &Shared) {
 fn ping_replies_model_and_firmware() {
     let shared = Shared::new();
     shared.table.with_mut(|t| {
-        t.config.common.model_number = 0x1234;
-        t.config.common.firmware_version = 0x7856;
+        t.identity.common.model_number = 0x1234;
+        t.identity.common.firmware_version = 0x7856;
     });
     let mut staged = StagedWrites::new();
     let reply = go(&shared, &mut staged, Request::Ping, true);
@@ -180,7 +180,7 @@ fn read_returns_table_slice() {
     let shared = Shared::new();
     shared
         .table
-        .with_mut(|t| t.config.common.model_number = 0xABCD);
+        .with_mut(|t| t.identity.common.model_number = 0xABCD);
     let mut staged = StagedWrites::new();
     let reply = go(
         &shared,
@@ -275,10 +275,10 @@ use crate::regions::profile::span_word;
 fn seed_profile_slot0(shared: &Shared) {
     use crate::regions::config::addr::common::ID;
     shared.table.with_mut(|t| {
-        t.config.common.model_number = 0xABCD;
+        t.identity.common.model_number = 0xABCD;
         t.config.common.id = 7;
-        t.profile.slots.words[0] = span_word(0, 2);
-        t.profile.slots.words[1] = span_word(ID, 1);
+        t.profile.slots.profile_words[0] = span_word(0, 2);
+        t.profile.slots.profile_words[1] = span_word(ID, 1);
     });
 }
 
@@ -297,11 +297,11 @@ fn profile_read_gathers_spans_in_order() {
 fn profile_read_skips_disabled_words() {
     let shared = Shared::new();
     shared.table.with_mut(|t| {
-        t.config.common.model_number = 0xABCD;
+        t.identity.common.model_number = 0xABCD;
         // Hole at word 0 and word 2: disabled words are skipped, not
         // terminators (sec 5.2).
-        t.profile.slots.words[1] = span_word(0, 1);
-        t.profile.slots.words[3] = span_word(1, 1);
+        t.profile.slots.profile_words[1] = span_word(0, 1);
+        t.profile.slots.profile_words[3] = span_word(1, 1);
     });
     let mut staged = StagedWrites::new();
     let reply = go(&shared, &mut staged, Request::ReadProfile { slot: 0 }, true);
@@ -333,7 +333,7 @@ fn profile_read_oob_span_rejects_range() {
     // addr 1020 + count 8 overruns the 1024 B table.
     shared
         .table
-        .with_mut(|t| t.profile.slots.words[0] = span_word(1020, 8));
+        .with_mut(|t| t.profile.slots.profile_words[0] = span_word(1020, 8));
     let mut staged = StagedWrites::new();
     let reply = go(&shared, &mut staged, Request::ReadProfile { slot: 0 }, true);
     assert_eq!(reply.last().result, ResultCode::Range);
@@ -344,7 +344,7 @@ fn profile_read_over_ceiling_rejects_limit() {
     let shared = Shared::new();
     // 5 x 63 B = 315 B > MAX_PAYLOAD.
     shared.table.with_mut(|t| {
-        for w in &mut t.profile.slots.words[..5] {
+        for w in &mut t.profile.slots.profile_words[..5] {
             *w = span_word(0, 63);
         }
     });
@@ -434,7 +434,7 @@ fn a_brush_resistance_over_the_winding_is_refused() {
         assert_eq!(go(R_BRUSH_Q12, &x.to_le_bytes()).last().result, want, "{x}");
     }
     assert_eq!(shared.table.with(|t| t.calib.motor.r_brush_q12), 3725);
-    // r_q12 through ke_vpc_q, then the pair, in one write
+    // r_q12 through ke_vpc_q412, then the pair, in one write
     let at = (R_BRUSH_Q12 - R_Q12) as usize;
     let mut set = [0u8; 64];
     set[..2].copy_from_slice(&5000u16.to_le_bytes());
@@ -749,7 +749,7 @@ fn mgmt_req(op: MgmtOp) -> Request<'static> {
 fn dirty(shared: &Shared) -> u8 {
     shared
         .table
-        .with(|t| t.telemetry.common.status_flags & STATUS_FLAG_CONFIG_DIRTY)
+        .with(|t| t.telemetry.common.status_flags & STATUS_FLAG_UNSAVED)
 }
 
 /// CRC fingerprint of the live persisted regions, mirroring FakeStore::save.
@@ -773,6 +773,76 @@ fn table_crc(shared: &Shared) -> u32 {
         }
     });
     crc as u32
+}
+
+/// Every writable field of the table, written its own bytes back, one
+/// write each: UNSAVED is set by the writes inside the saved run, CONFIG,
+/// CALIB and PROFILE (`0x150..0x300`), and by no other.
+#[test]
+fn a_write_sets_unsaved_exactly_inside_the_saved_run() {
+    use crate::ControlTable;
+    use control_table::RegisterFile;
+    let shared = Shared::new();
+    shared.table.seed_config_defaults(
+        &crate::ConfigDefaults {
+            pos_min_phys_counts: 100,
+            pos_max_phys_counts: 4000,
+            id: 1,
+            ..Default::default()
+        },
+        &crate::ProtectionSeed::from_chain(
+            &crate::regions::config::TEST_PROTECTION,
+            60,
+            14_884,
+            3300,
+            6_400,
+            1_600,
+        ),
+    );
+    shared.table.with_mut(|t| {
+        t.calib.pot.raw_min = 100;
+        t.calib.pot.raw_max = 4000;
+        t.control.lifecycle.goal_position = 2000;
+    });
+    let mut staged = StagedWrites::new();
+    let (mut inside, mut outside) = (0, 0);
+    for f in ControlTable::FIELDS.iter().filter(|f| f.writable) {
+        shared
+            .table
+            .with_mut(|t| t.telemetry.common.status_flags &= !STATUS_FLAG_UNSAVED);
+        let held = RegisterFile::read(&shared.table, f.addr, f.width)
+            .unwrap()
+            .to_vec();
+        let reply = go(&shared, &mut staged, write(f.addr, &held, false), true);
+        assert_eq!(reply.last().result, ResultCode::Ok, "{}", f.name);
+        let saved = (0x150..0x300).contains(&f.addr);
+        inside += saved as u32;
+        outside += !saved as u32;
+        assert_eq!(dirty(&shared) != 0, saved, "{} at {:#05x}", f.name, f.addr);
+    }
+    assert!(
+        inside > 60 && outside > 20,
+        "{inside} saved, {outside} live"
+    );
+}
+
+/// `vdd_mv` is a read-only board fact: a write is refused and changes
+/// nothing.
+#[test]
+fn a_write_to_vdd_mv_is_refused() {
+    use crate::regions::calib::addr::supply::VDD_MV;
+    let shared = Shared::new();
+    shared.table.with_mut(|t| t.calib.supply.vdd_mv = 3300);
+    let mut staged = StagedWrites::new();
+    let reply = go(
+        &shared,
+        &mut staged,
+        write(VDD_MV, &3000u16.to_le_bytes(), false),
+        true,
+    );
+    assert_eq!(reply.last().result, ResultCode::Access);
+    assert_eq!(shared.table.with(|t| t.calib.supply.vdd_mv), 3300);
+    assert_eq!(dirty(&shared), 0);
 }
 
 fn write_at(shared: &Shared, staged: &mut StagedWrites, addr: u16, data: &[u8]) {
@@ -931,6 +1001,47 @@ fn dirty_bit_tracks_persistent_regions_only() {
 
     write_at(&shared, &mut staged, PROFILE_BASE_ADDR, &[0x41, 0x00]);
     assert_eq!(dirty(&shared), 1, "PROFILE writes mark too");
+}
+
+/// An install writes CALIB and the position table, and both are persisted:
+/// each marks the servo unsaved, so a set written but never saved reads
+/// so until SAVE.
+#[test]
+fn a_calib_write_or_a_table_commit_marks_unsaved() {
+    use crate::pos_lut::cmd;
+    use crate::regions::calib::addr::adc::ADC_WIDE_MID_Q4;
+    use crate::regions::calib::addr::motor::RECIP_KE_Q610;
+    use crate::regions::control::addr::pos_lut::{POS_LUT_CMD, POS_LUT_POINTS};
+    static STORE: FakeStore = FakeStore::new();
+    let shared = Shared::new();
+    shared.seed_store(&STORE);
+    shared.table.with_mut(|t| {
+        t.calib.pot.raw_min = 200;
+        t.calib.pot.raw_max = 3800;
+    });
+    let mut staged = StagedWrites::new();
+    let save = |shared: &Shared, staged: &mut StagedWrites| {
+        go(shared, staged, mgmt_req(MgmtOp::Save), true);
+        assert_eq!(dirty(shared), 0);
+    };
+    save(&shared, &mut staged);
+
+    write_at(&shared, &mut staged, RECIP_KE_Q610, &3700u16.to_le_bytes());
+    assert_eq!(dirty(&shared), 1, "a CALIB write of the kernel's span");
+    save(&shared, &mut staged);
+    write_at(&shared, &mut staged, ADC_WIDE_MID_Q4, &[3; 16]);
+    assert_eq!(dirty(&shared), 1, "a CALIB write past it");
+    save(&shared, &mut staged);
+
+    write_at(&shared, &mut staged, POS_LUT_POINTS, &[0; 64]);
+    assert_eq!(dirty(&shared), 0, "the window alone is volatile");
+    write_at(&shared, &mut staged, POS_LUT_CMD, &[cmd::STORE]);
+    assert_eq!(dirty(&shared), 1, "a table STORE");
+    save(&shared, &mut staged);
+    write_at(&shared, &mut staged, POS_LUT_CMD, &[cmd::FETCH]);
+    assert_eq!(dirty(&shared), 0, "a FETCH changes nothing");
+    write_at(&shared, &mut staged, POS_LUT_CMD, &[cmd::COMMIT]);
+    assert_eq!(dirty(&shared), 1, "a table COMMIT");
 }
 
 #[test]
@@ -1460,7 +1571,7 @@ fn ident_rail() -> Chunks {
 }
 
 fn write_chunks(b: &[u8; 8], hold: bool) -> Request<'_> {
-    write(crate::regions::control::addr::tel::CHUNK0_ADDR, b, hold)
+    write(crate::regions::control::addr::tel::TEL_CHUNK0_ADDR, b, hold)
 }
 
 #[test]
@@ -1494,7 +1605,7 @@ fn tel_count_write_arms_with_the_live_chunks() {
 /// wrote.
 #[test]
 fn one_write_sets_the_row_and_arms() {
-    use crate::regions::control::addr::tel::CHUNK0_ADDR;
+    use crate::regions::control::addr::tel::TEL_CHUNK0_ADDR;
     let shared = Shared::new();
     let mut staged = StagedWrites::new();
     let mut pending = None;
@@ -1507,7 +1618,7 @@ fn one_write_sets_the_row_and_arms() {
         &mut staged,
         &mut pending,
         &mut reply,
-        write(CHUNK0_ADDR, &arm, false),
+        write(TEL_CHUNK0_ADDR, &arm, false),
     );
     assert_eq!(reply.tel_arm, Some((ident_rail(), 64)));
 }
@@ -1516,17 +1627,17 @@ fn one_write_sets_the_row_and_arms() {
 /// that are no row (odd, outside the table, over a row) arms as a disarm.
 #[test]
 fn chunk_writes_land_and_an_arm_over_no_row_disarms() {
-    use crate::regions::control::addr::tel::{CHUNK0_ADDR, CHUNK0_LEN, TEL_COUNT};
+    use crate::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_CHUNK0_LEN, TEL_COUNT};
     let shared = Shared::new();
     let mut staged = StagedWrites::new();
     let mut pending = None;
     let mut reply = FakeReply::new();
     let row = ident_rail().to_le_bytes();
     for (addr, v) in [
-        (CHUNK0_ADDR, 0x225u16),
-        (CHUNK0_ADDR, 0x3FC),
-        (CHUNK0_LEN, 3),
-        (CHUNK0_LEN, 14),
+        (TEL_CHUNK0_ADDR, 0x225u16),
+        (TEL_CHUNK0_ADDR, 0x3FC),
+        (TEL_CHUNK0_LEN, 3),
+        (TEL_CHUNK0_LEN, 14),
     ] {
         let v = v.to_le_bytes();
         let mut go = |req| pass(&shared, &mut staged, &mut pending, &mut reply, req);
@@ -1534,10 +1645,10 @@ fn chunk_writes_land_and_an_arm_over_no_row_disarms() {
         go(write(addr, &v, false));
         go(write(TEL_COUNT, &[5, 0], false));
         let t = shared.table.with(|t| t.control.tel);
-        let got = if addr == CHUNK0_ADDR {
-            t.chunk0_addr
+        let got = if addr == TEL_CHUNK0_ADDR {
+            t.tel_chunk0_addr
         } else {
-            t.chunk0_len
+            t.tel_chunk0_len
         };
         assert_eq!(got.to_le_bytes(), v, "{addr:#x}");
         assert_eq!(reply.tel_arm.map(|(_, n)| n), Some(0), "{addr:#x}");
@@ -1581,11 +1692,11 @@ fn held_chunks_and_count_arm_together_at_commit() {
 }
 
 /// A shunt arm committed beside a TEL arm, or ahead of it and not yet
-/// judged by the kernel (burst IDLE, `arm` at 1): the kernel's next tick
+/// judged by the kernel (burst IDLE, `burst_arm` at 1): the kernel's next tick
 /// can land before the TEL lend, so the TEL arm parks as a disarm.
 #[test]
 fn a_tel_arm_beside_an_unjudged_shunt_arm_parks() {
-    use crate::regions::control::addr::burst::ARM;
+    use crate::regions::control::addr::burst::BURST_ARM;
     use crate::regions::control::addr::tel::TEL_COUNT;
     let rail = ident_rail().to_le_bytes();
     let shared = Shared::new();
@@ -1595,7 +1706,7 @@ fn a_tel_arm_beside_an_unjudged_shunt_arm_parks() {
     let mut go = |reply: &mut FakeReply, req| pass(&shared, &mut staged, &mut pending, reply, req);
     go(&mut reply, write_chunks(&rail, false));
     go(&mut reply, write(TEL_COUNT, &[16, 0], true));
-    go(&mut reply, write(ARM, &[1], true));
+    go(&mut reply, write(BURST_ARM, &[1], true));
     assert_eq!(reply.tel_arm, None, "held entries stay silent");
     drop(go);
     disp(&shared, &mut staged, &mut pending).dispatch(
@@ -1611,7 +1722,7 @@ fn a_tel_arm_beside_an_unjudged_shunt_arm_parks() {
     assert_eq!(reply.tel_arm, Some((Chunks::NONE, 0)), "back to back");
 
     // judged and released, the TEL arm goes
-    go(&mut reply, write(ARM, &[0], false));
+    go(&mut reply, write(BURST_ARM, &[0], false));
     go(&mut reply, write(TEL_COUNT, &[16, 0], false));
     assert_eq!(reply.tel_arm, Some((ident_rail(), 16)));
 }
@@ -1639,10 +1750,10 @@ fn permit_write_bumps_the_generation_only_when_set() {
     go(write(GOAL_DUTY, &[0, 0], false));
     assert_eq!(shared.permit_gen(), 2, "a span that misses the byte");
 
-    // one span over torque and permit judges the committed pair
-    go(write(TORQUE_ENABLE, &[1, 1], false));
+    // one span over torque, mode and permit judges the committed pair
+    go(write(TORQUE_ENABLE, &[1, 0, 1], false));
     assert_eq!(shared.permit_gen(), 3);
-    go(write(TORQUE_ENABLE, &[0, 1], false));
+    go(write(TORQUE_ENABLE, &[0, 0, 1], false));
     assert_eq!(shared.permit_gen(), 3, "torque off in the same span");
 
     // a held permit grants at its COMMIT, not at the staging
@@ -1666,11 +1777,11 @@ pub(crate) fn write_committed(shared: &Shared, addr: u16, data: &[u8]) {
 /// else moves it.
 #[test]
 fn config_commits_step_the_count_one_pair_per_frame() {
+    use crate::regions::calib::addr::kinematics::GEAR_RATIO_CENTI;
     use crate::regions::calib::addr::motor::R_Q12;
-    use crate::regions::calib::addr::stamp::PLANT_STAMP;
     use crate::regions::calib::addr::thermal::NTC_K2_Q24;
     use crate::regions::config::addr::loop_current::DUTY_MAX_Q15;
-    use crate::regions::config::addr::pos_soft::POS_MIN_SOFT_COUNTS;
+    use crate::regions::config::addr::pos_phys::POS_MIN_PHYS_COUNTS;
     use crate::regions::control::addr::lifecycle::GOAL_DUTY;
     let shared = Shared::new();
     shared.table.with_mut(|t| {
@@ -1688,8 +1799,8 @@ fn config_commits_step_the_count_one_pair_per_frame() {
     assert_eq!(shared.config_seq(), 2);
     go(write(R_Q12, &[0, 1], false));
     assert_eq!(shared.config_seq(), 4, "CALIB is");
-    go(write(PLANT_STAMP, &[0, 1], false));
-    assert_eq!(shared.config_seq(), 4, "the stamp sits past the span");
+    go(write(GEAR_RATIO_CENTI, &[0, 1], false));
+    assert_eq!(shared.config_seq(), 4, "the kinematics sit past the span");
 
     // held writes move it at their COMMIT, once for the frame
     go(write(DUTY_MAX_Q15, &[0, 2], true));
@@ -1700,14 +1811,17 @@ fn config_commits_step_the_count_one_pair_per_frame() {
     assert_eq!(shared.config_seq(), 6);
     go(write(NTC_K2_Q24, &[0, 1], false));
     assert_eq!(shared.config_seq(), 8, "the last kernel input");
-    go(write(POS_MIN_SOFT_COUNTS, &[1, 0, 0, 0], false));
-    assert_eq!(shared.config_seq(), 10, "the first");
+    go(write(POS_MIN_PHYS_COUNTS, &[1, 0, 0, 0], false));
+    assert_eq!(
+        shared.config_seq(),
+        10,
+        "the first: the stops stand in for off soft limits"
+    );
 }
 
 #[test]
 fn a_common_block_write_leaves_the_kernel_configuration_alone() {
     use crate::regions::config::addr::common::{BAUD_RATE_IDX, ID, RESPONSE_DEADLINE_US};
-    use crate::regions::config::addr::pos_phys::POS_MAX_PHYS_COUNTS;
     let shared = shared_with_uid();
     let mut staged = StagedWrites::new();
     let mut pending = None;
@@ -1717,7 +1831,6 @@ fn a_common_block_write_leaves_the_kernel_configuration_alone() {
     go(write(ID, &[7], false));
     go(write(BAUD_RATE_IDX, &[1], false));
     go(write(RESPONSE_DEADLINE_US, &[100, 0], false));
-    go(write(POS_MAX_PHYS_COUNTS, &[100, 0, 0, 0], false));
     go(Request::Assign {
         uid: FrameBytes::from(&UID[..]),
         new_id: 42,
@@ -1728,7 +1841,7 @@ fn a_common_block_write_leaves_the_kernel_configuration_alone() {
             (c.common.baud_rate_idx, c.common.response_deadline_us),
             (1, 100)
         );
-        assert_eq!((c.common.id, c.pos_phys.pos_max_phys_counts), (42, 100));
+        assert_eq!(c.common.id, 42);
     });
     assert_eq!(shared.config_seq(), 0);
 }

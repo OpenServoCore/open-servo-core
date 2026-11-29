@@ -109,7 +109,7 @@ fn every_command_round_trips() {
     select(&mut sim);
     assert_eq!(one(&mut sim, Cmd::Reset, 0, 0, &[]).0, OK);
     assert!(!sim.in_bootloader(0));
-    let fw = sim.servo_table(0, |t| t.config.common.firmware_version);
+    let fw = sim.servo_table(0, |t| t.identity.common.firmware_version);
     assert_eq!(fw, v, "the app reports the image's version");
 }
 

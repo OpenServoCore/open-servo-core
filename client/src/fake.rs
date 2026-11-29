@@ -3,13 +3,15 @@
 //! with no hardware; time is sim time, so every engine window resolves
 //! instantly and deterministically.
 
+use osc_host::link::record::OSC_EXCHANGE;
 use osc_integration::sim::{RamStore, Sim, WireFrame};
-use osc_protocol::wire::BaudRate;
+use osc_protocol::wire::{BaudRate, Id, UID_LEN};
+use osc_servo_core::ControlTable;
 use osc_servo_core::estimator::thermal::{self, NtcCfg, UNSET_CC, flag};
+use osc_servo_core::kernel::belt;
 use osc_servo_core::kernel::phases::loops::limits::{
-    FoldIn, LimitState, SLOW_PERIOD_MS, i_cont_or_cap, tau_shift,
+    FoldIn, LimitState, SLOW_PERIOD_MS, tau_shift, yield_current_or_cap,
 };
-use osc_servo_core::{ControlTable, stamp};
 
 use crate::pipe::{Pipe, PipeError};
 
@@ -20,8 +22,8 @@ pub use osc_servo_core::regions::telemetry::tick_flag;
 
 /// The dev board's own facts, one real SG90's calibration dumped off it and
 /// a bench MG90's identified motor: what a simulated servo needs to read
-/// back like a servo that left the bench calibrated, identified and
-/// stamped, instead of "not calibrated".
+/// back like a servo that left the bench calibrated and identified,
+/// instead of "not calibrated".
 pub mod seed {
     use osc_integration::sim::{CalibSense, CalibSenseExt, DEV_V006_SENSE, DEV_V006_SENSE_EXT};
 
@@ -49,18 +51,18 @@ pub mod seed {
     pub const CURRENT_LIMIT_COUNTS: u16 = osc_servo_core::regions::config::current_counts(
         500,
         SENSE.shunt_r_mohm,
-        SENSE.gain_milli,
+        SENSE.shunt_gain_milli,
         SENSE.vdd_mv,
     );
     pub const SPEED_CEILING_CPS: u16 = 1500;
-    // The identified motor (an `osc ident` fit on a 2S rail): nonzero Ke is
-    // what lets the closed loops open once the set is stamped.
+    // The identified motor (an `osc-ident` fit on a 2S rail): nonzero Ke is
+    // what lets the closed loops open.
     pub const R_Q12: u16 = 7270;
-    pub const RECIP_KE_Q: u16 = 6957;
+    pub const RECIP_KE_Q610: u16 = 6957;
     pub const B_I_Q313: u16 = 2427;
     pub const FRIC_FC_COUNTS: u16 = 53;
     pub const FRIC_FV_Q016: u16 = 356;
-    pub const KE_VPC_Q: u16 = 603;
+    pub const KE_VPC_Q412: u16 = 603;
     // The winding estimate's rise for the bench MG90 on this board, and
     // the 10K/10K/3950 NTC divider's curve.
     pub const TH_RISE_Q016: u16 = 1044;
@@ -96,7 +98,8 @@ struct Winding {
 impl Winding {
     /// Advance to `now_us` and publish what the kernel would: UNSET under
     /// the firmware's own predicate, else NTC plus the excess; `i_lim` the
-    /// limit fold's electrical ceiling.
+    /// limit fold's electrical ceiling; the modes the belt refuses on the
+    /// table's constants.
     fn publish(&mut self, t: &mut ControlTable, now_us: u64) {
         let th = t.calib.thermal;
         let raw = match t.telemetry.tick.ntc_raw {
@@ -115,7 +118,7 @@ impl Winding {
         let t_ntc = thermal::ntc_cc(raw, &ntc);
         let (t_cc, flags) = match t_ntc {
             Some(base) if th.th_rise_q016 != 0 => {
-                let tau_s = heat_tau_s(lim.thermal_tau_s);
+                let tau_s = heat_tau_s(t.config.thermal.thermal_tau_s);
                 self.heat += (self.i_sq_mean - self.heat) * -(-dt_s / tau_s).exp_m1();
                 let t_cc = base as i32 + thermal::rise_cc(self.heat as u32, th.th_rise_q016);
                 (t_cc.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16, 0)
@@ -124,13 +127,21 @@ impl Winding {
         };
         let mut limits = LimitState::new();
         let mut lim = lim;
-        lim.i_cont_counts = i_cont_or_cap(&lim);
-        let fold = limits.fold(&FoldIn::default(), &lim, &t.config.pos_soft);
+        lim.yield_current_counts = yield_current_or_cap(&lim);
+        let travel = t.config.pos_soft.or_stops(&t.config.pos_phys);
+        let fold = limits.fold(&FoldIn::default(), &lim, &travel);
         t.telemetry.tick.ntc_raw = raw;
         t.telemetry.estimates.t_winding_cc = t_cc;
         t.telemetry.estimates.i_lim_counts = fold.lim;
-        t.telemetry_ext.therm.t_ntc_cc = t_ntc.unwrap_or(0);
-        t.telemetry_ext.therm.therm_flags = flags;
+        t.telemetry.estimates.t_ntc_cc = t_ntc.unwrap_or(0);
+        t.telemetry.estimates.therm_flags = flags;
+        let m = t.calib.motor;
+        t.telemetry.state.refused_modes = belt::of(
+            m.recip_ke_q610,
+            m.ke_vpc_q412,
+            t.config.limits.current_limit_counts,
+            t.config.loop_position.speed_ceiling_cps,
+        );
     }
 }
 
@@ -140,10 +151,28 @@ pub fn heat_tau_s(thermal_tau_s: u16) -> f64 {
     (1u32 << tau_shift(thermal_tau_s)) as f64 * SLOW_PERIOD_MS as f64 / 1000.0
 }
 
+/// A simulated servo's UID from its id, splitmix64 over it: the same roster
+/// always discovers the same UIDs, and they carry a real part's entropy
+/// rather than a run of zeros.
+pub fn uid_of(id: u8) -> [u8; UID_LEN] {
+    let mut s = 0x05C0_DE00_0000_0000 | id as u64;
+    let mut out = [0u8; UID_LEN];
+    for w in out.chunks_mut(8) {
+        s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        w.copy_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+    }
+    out
+}
+
 pub struct FakePipe {
     sim: Sim,
     frames: Vec<WireFrame>,
     windings: Vec<Winding>,
+    lose: u32,
+    deaf: u8,
 }
 
 impl FakePipe {
@@ -166,7 +195,17 @@ impl FakePipe {
             sim,
             frames: Vec::new(),
             windings: servo_ids.iter().map(|_| Winding::default()).collect(),
+            lose: 0,
+            deaf: (1..=0xF9).find(|i| !servo_ids.contains(i)).unwrap_or(0xF9),
         }
+    }
+
+    /// The next `n` unicast exchanges, this send's first, are lost on the
+    /// wire: each goes out addressed to an id the roster this pipe was made
+    /// with does not hold, so no servo acts on it and the engine times out,
+    /// as it does on a frame a servo dropped (protocol sec 5.3).
+    pub fn lose_next(&mut self, n: u32) {
+        self.lose = n;
     }
 
     /// Reach into the rig (seed UIDs, peek tables, read diag counters).
@@ -176,8 +215,8 @@ impl FakePipe {
 
     /// Servo `i` carries the dev board's sense chain as board data
     /// ([`seed`]): install re-stamps it at every bringup, so FACTORY leaves
-    /// it standing. Alone, the servo is factory-fresh (every `data_flags`
-    /// reason of a never-saved, never-identified servo).
+    /// it standing. Alone, the servo is factory-fresh (both images on their
+    /// defaults, never saved, never identified).
     pub fn seed_board(&mut self, i: usize) {
         self.sim.set_servo_sense(i, seed::SENSE, seed::SENSE_EXT);
         self.publish_therm();
@@ -185,8 +224,8 @@ impl FakePipe {
 
     /// Servo `i` comes up like one off the calibration bench ([`seed`]): the
     /// dumped CALIB, the travel limits and the identified motor are
-    /// written, stamped and SAVEd, then the board data goes in. So the app
-    /// reads real units from the first scan with `data_flags` clear, a
+    /// written and SAVEd, then the board data goes in. So the app
+    /// reads real units from the first scan with both images loaded, a
     /// reboot keeps them, and FACTORY wipes them back to board defaults -
     /// exactly what the hardware does (protocol sec 9.4/9.5).
     pub fn seed_calibrated(&mut self, i: usize) {
@@ -203,11 +242,11 @@ impl FakePipe {
             t.calib.kinematics.gear_ratio_centi = seed::GEAR_RATIO_CENTI;
             t.calib.gear.gear_class = seed::GEAR_CLASS;
             t.calib.motor.r_q12 = seed::R_Q12;
-            t.calib.motor.recip_ke_q = seed::RECIP_KE_Q;
+            t.calib.motor.recip_ke_q610 = seed::RECIP_KE_Q610;
             t.calib.motor.b_i_q313 = seed::B_I_Q313;
             t.calib.motor.fric_fc_counts = seed::FRIC_FC_COUNTS;
             t.calib.motor.fric_fv_q016 = seed::FRIC_FV_Q016;
-            t.calib.motor.ke_vpc_q = seed::KE_VPC_Q;
+            t.calib.motor.ke_vpc_q412 = seed::KE_VPC_Q412;
             t.config.pos_phys.pos_min_phys_counts = seed::POS_MIN_PHYS_COUNTS;
             t.config.pos_phys.pos_max_phys_counts = seed::POS_MAX_PHYS_COUNTS;
             t.config.pos_soft.pos_min_soft_counts = seed::POS_MIN_SOFT_COUNTS;
@@ -223,7 +262,6 @@ impl FakePipe {
                 th.ntc_k1_q88 = seed::NTC_K1_Q88;
                 th.ntc_k2_q24 = seed::NTC_K2_Q24;
             }
-            t.calib.stamp.plant_stamp = stamp::compute(t, None);
         });
         self.sim.persist_servo(i);
         // The sense swap power-cycles the servo onto the images just saved:
@@ -267,6 +305,16 @@ impl FakePipe {
 
 impl Pipe for FakePipe {
     async fn send(&mut self, bytes: &[u8]) -> Result<(), PipeError> {
+        let mut lost;
+        let bytes = match bytes {
+            [_, _, OSC_EXCHANGE, _, _, _, id, ..] if self.lose > 0 && Id::new(*id).is_unicast() => {
+                self.lose -= 1;
+                lost = bytes.to_vec();
+                lost[6] = self.deaf;
+                &lost[..]
+            }
+            _ => bytes,
+        };
         self.sim.link_send(bytes);
         // Play the whole exchange out; records accumulate for recv.
         self.frames.extend(self.sim.run());

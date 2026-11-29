@@ -56,7 +56,8 @@
 //! speed through 25 and 50 %, inside [`SPEED_GAIN`]. A coast
 //! under a constant or rising drag grows no faster than the square of its
 //! speed. A servo faster than that is caught by the checks after its first
-//! spin over the bound.
+//! spin past its priced travel; a spin over its bound speed but inside its
+//! price runs on, and the next level is bounded by what it read.
 //!
 //! A spin's drive lasts the lesser of that T and [`RISE_TIMES`] of the
 //! pilot's 90 % rise time plus [`RISE_PAD_S`]; a level whose T comes out
@@ -64,8 +65,8 @@
 //! measured: its coast is bounded by the notebooks' spin-down rule, its
 //! bound speed for [`COAST_TAU_S`] (oscnb `sitting.COAST_TAU_S`), and it
 //! drives half the runway's T. Nothing stops a spin mid-drive but the
-//! servo's dead-man, so a spin that ran past its bound or faster than it
-//! ends the step.
+//! servo's dead-man, so a spin that ran past its priced travel or ended
+//! outside the guards ends the step.
 
 use super::polarity::{HANDS, MOVE_MIN_COUNTS};
 use super::seek::{LEG_MAX_S, WINDOW_S, WRONG_WAY_COUNTS};
@@ -78,6 +79,9 @@ pub const SHORT_COUNTS: f64 = 300.0;
 /// The levels, shares of the stated voltage: none above the last.
 pub const LEVELS: [f64; 3] = [0.25, 0.5, 0.75];
 pub const SPINS_EACH: usize = 2;
+/// The top level's spins each way: J is read from its run-ups, 3 each way
+/// (plan sec 2.9).
+pub const TOP_SPINS_EACH: usize = 3;
 pub const PILOT_LEVEL: f64 = 0.25;
 /// The pilot drives this share of the runway's T.
 pub const PILOT_SHARE: f64 = 0.5;
@@ -146,7 +150,7 @@ impl Travel {
     }
 }
 
-/// One spin of the twelve.
+/// One spin of [`order`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Slot {
     /// From 1.
@@ -157,11 +161,17 @@ pub struct Slot {
 }
 
 /// The spins in order: the lowest level first, [`SPINS_EACH`] each way a
-/// level, the direction alternating, up first.
+/// level and [`TOP_SPINS_EACH`] at the top, the direction alternating, up
+/// first.
 pub fn order() -> Vec<Slot> {
     let mut out = Vec::new();
-    for level in LEVELS {
-        for k in 0..2 * SPINS_EACH {
+    for (i, level) in LEVELS.into_iter().enumerate() {
+        let each = if i + 1 == LEVELS.len() {
+            TOP_SPINS_EACH
+        } else {
+            SPINS_EACH
+        };
+        for k in 0..2 * each {
             out.push(Slot {
                 n: out.len() + 1,
                 level,
@@ -547,7 +557,10 @@ pub fn read_spin(
 }
 
 /// The checks after a spin, at rest: it turned, it stayed inside both
-/// guards, and it ran no faster than its bound. A failure ends the step.
+/// guards, and it ran no further than the travel it was priced at. A
+/// failure ends the step. Its pot speed is reported, never judged: the
+/// pot's slope differs along the travel, so a window's slope against
+/// another level's, read over other counts, misreads the shaft's speed.
 pub fn after(w: &Window, r: &SpinRead, travel: &Travel, what: &str) -> Result<(), String> {
     if r.drive_travel < MOVE_MIN_COUNTS {
         return Err(format!(
@@ -560,7 +573,7 @@ pub fn after(w: &Window, r: &SpinRead, travel: &Travel, what: &str) -> Result<()
             "The nameplate's speed is too low for this servo; nothing more drives: enter the servo's own no-load speed and start again".to_string()
         }
         _ => format!(
-            "Its speed rose with the volts faster than {} predict, past the {} margin; nothing more drives: check that nothing changed on the horn, then start again",
+            "It ran further than {} predict, past the {} margin; nothing more drives: check that nothing changed on the horn, then start again",
             w.from.said(),
             match w.from {
                 BoundFrom::Spins { .. } => SPEED_GAIN_ONE,
@@ -568,26 +581,27 @@ pub fn after(w: &Window, r: &SpinRead, travel: &Travel, what: &str) -> Result<()
             }
         ),
     };
-    let too_fast = |why: String| {
+    let too_far = |why: String| {
         format!(
-            "{what} {why}: it ran {:.0} counts from {:.0} to {:.0} against a bound of {:.0}, at {:.0} counts/s against a bound of {:.0}. {what_now}",
+            "{what} {why}: it ran {:.0} counts from {:.0} to {:.0} against the {:.0} it was priced at, {:.0} counts/s and a coast of {:.0}, its pot reading {:.0} counts/s. {what_now}",
             r.travel,
             r.start,
             r.end,
             w.travel_bound(),
-            r.speed_cps,
-            w.bound_speed
+            w.bound_speed,
+            w.bound_coast,
+            r.speed_cps
         )
     };
     if !travel.inside_guards(r.end) {
         let (lo, hi) = travel.guards();
-        return Err(too_fast(format!(
+        return Err(too_far(format!(
             "ended at {:.0}, outside the guards {lo:.0}..{hi:.0}",
             r.end
         )));
     }
-    if r.speed_cps > w.bound_speed {
-        return Err(too_fast("ran faster than its bound".into()));
+    if r.travel > w.travel_bound() {
+        return Err(too_far("ran past its priced travel".into()));
     }
     Ok(())
 }
@@ -621,12 +635,16 @@ impl Still {
 }
 
 /// The shaft coming to rest at zero duty: a still window of [`WINDOW_S`],
-/// within [`SETTLE_MAX_S`].
+/// or past [`SETTLE_MAX_S`] the median of the last [`WINDOW_S`] of rows.
+/// Nothing drives the horn at zero duty, so a window never still is a pot
+/// flickering across a code gap, not a moving shaft.
 #[derive(Clone, Debug)]
 pub struct Settle {
     t0: f64,
     band: f64,
     window: Still,
+    recent: Vec<(f64, f64)>,
+    note: Option<String>,
 }
 
 impl Settle {
@@ -635,25 +653,40 @@ impl Settle {
             t0: t,
             band,
             window: Still::new(t, pos),
+            recent: vec![(t, pos)],
+            note: None,
         }
     }
 
-    /// The pot at `t`: the rest position once still, an error past
-    /// [`SETTLE_MAX_S`], else None.
+    /// The pot at `t`: the rest position once still or past
+    /// [`SETTLE_MAX_S`], an error on a pot that reads no number, else None.
     pub fn feed(&mut self, t: f64, pos: f64) -> Option<Result<f64, String>> {
         if !pos.is_finite() {
             return Some(Err(dead(pos)));
         }
+        self.recent.retain(|(tr, _)| t - tr <= WINDOW_S + 1e-9);
+        self.recent.push((t, pos));
         match self.window.judge(t, pos, self.band) {
             Some(Some(m)) => return Some(Ok(m)),
             Some(None) => self.window = Still::new(t, pos),
             None => {}
         }
-        (t - self.t0 > SETTLE_MAX_S).then(|| {
-            Err(format!(
-                "the shaft did not come to rest at zero duty within {SETTLE_MAX_S} s (at {pos:.0}): something drives the horn, or the pot is noisy. Nothing more drives; {HANDS}"
-            ))
-        })
+        if t - self.t0 <= SETTLE_MAX_S {
+            return None;
+        }
+        let rows: Vec<f64> = self.recent.iter().map(|(_, p)| *p).collect();
+        let m = median(&rows)?;
+        self.note = Some(format!(
+            "rest at {m:.0} read as the median of the last {:.0} ms: the pot never held still within {:.0} counts in {SETTLE_MAX_S} s",
+            WINDOW_S * 1e3,
+            self.band
+        ));
+        Some(Ok(m))
+    }
+
+    /// Why the rest is a median past [`SETTLE_MAX_S`], when it is.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 }
 
@@ -692,6 +725,7 @@ pub struct GoTo {
     from: f64,
     best: f64,
     window: Still,
+    rest_note: Option<String>,
 }
 
 impl GoTo {
@@ -706,11 +740,17 @@ impl GoTo {
             from: 0.0,
             best: 0.0,
             window: Still::new(0.0, 0.0),
+            rest_note: None,
         }
     }
 
     pub fn target(&self) -> f64 {
         self.target
+    }
+
+    /// Why the arrival's rest is a median past [`SETTLE_MAX_S`], when it is.
+    pub fn rest_note(&self) -> Option<&str> {
+        self.rest_note.as_deref()
     }
 
     fn stop(&mut self, why: String) -> Go {
@@ -748,7 +788,10 @@ impl GoTo {
         match std::mem::replace(&mut self.phase, GoPhase::Over) {
             GoPhase::Drive { dir } => self.on_drive(dir, t, pos),
             GoPhase::Settle(mut s) => match s.feed(t, pos) {
-                Some(Ok(at)) => Go::Arrived(at),
+                Some(Ok(at)) => {
+                    self.rest_note = s.note().map(str::to_string);
+                    Go::Arrived(at)
+                }
                 Some(Err(why)) => self.stop(why),
                 None => {
                     self.phase = GoPhase::Settle(s);
@@ -823,22 +866,22 @@ mod tests {
     const RATED: f64 = 600.0 * 4096.0 / 184.33;
 
     #[test]
-    fn the_twelve_spins_go_lowest_level_first_alternating_up_first() {
+    fn the_fourteen_spins_go_lowest_level_first_alternating_up_first() {
         let o = order();
-        assert_eq!(o.len(), 12);
+        assert_eq!(o.len(), 14);
         let levels: Vec<f64> = o.iter().map(|s| s.level).collect();
         assert_eq!(
             levels,
             [
-                0.25, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.5, 0.75, 0.75, 0.75, 0.75
+                0.25, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.5, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75
             ]
         );
         assert!(o.iter().all(|s| s.level <= 0.75));
         let dirs: Vec<i8> = o.iter().map(|s| s.dir).collect();
-        assert_eq!(dirs, [1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1]);
+        assert_eq!(dirs, [1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1]);
         assert_eq!(
             o.iter().map(|s| s.n).collect::<Vec<_>>(),
-            (1..=12).collect::<Vec<_>>()
+            (1..=14).collect::<Vec<_>>()
         );
         let starts: Vec<f64> = o.iter().map(|s| TRAVEL.start(s.dir)).collect();
         assert_eq!(&starts[..2], &[332.0, 3542.0], "the guard it leaves");
@@ -1043,7 +1086,8 @@ mod tests {
     }
 
     /// After a spin: a shaft that did not turn, one past a guard, and one
-    /// faster than its bound each end the step; one inside both passes.
+    /// past its priced travel inside the guards each end the step; one
+    /// inside both passes, its pot speed not judged.
     #[test]
     fn the_checks_after_a_spin() {
         let p = Planner::new(TRAVEL, RATED);
@@ -1076,12 +1120,20 @@ mod tests {
             "{why}"
         );
         let fast = SpinRead {
-            speed_cps: 1.01 * w.bound_speed,
+            speed_cps: 1.3 * w.bound_speed,
             ..r
         };
-        let why = after(&w, &fast, &TRAVEL, "spin 3").expect_err("fast");
+        assert_eq!(after(&w, &fast, &TRAVEL, "the pilot"), Ok(()));
+        let over = 1.01 * w.travel_bound();
+        let far = SpinRead {
+            end: r.start + over,
+            travel: over,
+            ..r
+        };
+        assert!(TRAVEL.inside_guards(far.end), "{}", far.end);
+        let why = after(&w, &far, &TRAVEL, "the pilot").expect_err("far");
         assert!(
-            why.contains("faster than its bound") && why.contains("against a bound of"),
+            why.contains("past its priced travel") && why.contains("it was priced at"),
             "{why}"
         );
     }
@@ -1146,13 +1198,75 @@ mod tests {
         assert!(got.expect_err("wrong way").contains("other way"));
         let mut s = Settle::new(0.0, 100.0, 3.0);
         let mut t = 0.0;
+        let mut fed = Vec::new();
         let out = loop {
             t += POLL_S;
-            if let Some(r) = s.feed(t, 100.0 + 10.0 * (t * 50.0).sin()) {
+            let pos = 100.0 + 10.0 * (t * 50.0).sin();
+            fed.push((t, pos));
+            if let Some(r) = s.feed(t, pos) {
                 break r;
             }
         };
-        assert!(out.expect_err("restless").contains("did not come to rest"));
-        assert!(t > SETTLE_MAX_S);
+        let last: Vec<f64> = fed
+            .iter()
+            .filter(|(tr, _)| t - tr <= WINDOW_S + 1e-9)
+            .map(|(_, p)| *p)
+            .collect();
+        assert_eq!(last.len(), 8);
+        assert_eq!(out, Ok(median(&last).unwrap()), "restless");
+        assert!(t > SETTLE_MAX_S && t < SETTLE_MAX_S + POLL_S + 1e-9, "{t}");
+        assert!(s.note().unwrap().contains("median of the last 150 ms"));
+        let mut s = Settle::new(0.0, 100.0, 3.0);
+        assert!(
+            s.feed(POLL_S, f64::NAN)
+                .unwrap()
+                .unwrap_err()
+                .contains("no number")
+        );
+    }
+
+    /// A pot flickering across a code gap at zero duty is never still, so
+    /// the rest at 2 s is the median of the last window: the two codes'
+    /// middle, with the note why; a go-to arrives there.
+    #[test]
+    fn a_pot_flickering_between_two_codes_rests_at_their_median_at_two_seconds() {
+        let code = |k: usize| if k % 2 == 0 { 2060.0 } else { 2064.0 };
+        let mut s = Settle::new(0.0, code(0), 3.0);
+        let mut t = 0.0;
+        let mut k = 0;
+        let out = loop {
+            k += 1;
+            t += POLL_S;
+            if let Some(r) = s.feed(t, code(k)) {
+                break r;
+            }
+        };
+        assert_eq!(out, Ok(2062.0));
+        assert!(t > SETTLE_MAX_S && t < SETTLE_MAX_S + POLL_S + 1e-9, "{t}");
+        let why = s.note().expect("note");
+        assert!(
+            why.contains("rest at 2062") && why.contains("within 3 counts in 2 s"),
+            "{why}"
+        );
+        let mut g = GoTo::new(2050.0, 1000, 3.0);
+        let mut act = g.start(0.0, code(0));
+        let (mut t, mut k) = (0.0, 0);
+        while act == Go::Zero {
+            k += 1;
+            t += POLL_S;
+            act = g.feed(t, code(k));
+        }
+        assert_eq!(act, Go::Arrived(2062.0));
+        assert!(t > SETTLE_MAX_S, "{t}");
+        assert!(g.rest_note().is_some());
+        let mut still = GoTo::new(2050.0, 1000, 3.0);
+        let mut act = still.start(0.0, 2060.0);
+        let mut t = 0.0;
+        while act == Go::Zero {
+            t += POLL_S;
+            act = still.feed(t, 2060.0);
+        }
+        assert_eq!(act, Go::Arrived(2060.0));
+        assert!(t < SETTLE_MAX_S && still.rest_note().is_none());
     }
 }

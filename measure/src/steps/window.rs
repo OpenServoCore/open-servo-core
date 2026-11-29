@@ -21,10 +21,10 @@
 //! carries the whole term whatever the field holds, and with the cap
 //! unset nothing in OpenLoop acts on the reading.
 //!
-//! The notebook's direction check is a warning here: when it fails, a
-//! second set of 24 is taken once and all 48 fitted. Every other check
-//! refuses, and so do fewer than [`GATED_MIN`] of every 24 onsets through
-//! the gate.
+//! The notebook's checks are reported, not judged, but for the firmware's
+//! bound on the term and a fit at all, which refuse. When the two
+//! directions differ by over 10 %, a second set of 24 is taken once and
+//! all 48 fitted.
 
 use std::time::Duration;
 
@@ -37,8 +37,8 @@ use super::drive::{self, Deadmen, Drive, End, priced_s};
 use super::probe::FromRest;
 use super::stops::{self, FromProbe};
 use super::{
-    Check, Ended, Halt, Rig, Taken, Verdict, interrupted, keep_all, mode_value, read_u16, rest,
-    seek, write,
+    Check, Ended, Halt, Rig, Scatter, Taken, Verdict, estimate, interrupted, keep_all, mode_value,
+    read_u16, rest, seek, write,
 };
 use crate::Board;
 use crate::capture::meta;
@@ -47,8 +47,7 @@ use crate::capture::tel::{self, Line, StreamCfg};
 use crate::envelope::{Envelope, Facts, HeatModel, Kind, Price, Resistance, Rung};
 use crate::fit::median;
 use crate::fit::window::{
-    self as term, Method, Onset, Scales, Segment, Settle, Window, WindowError, acceptance,
-    field_q016,
+    self as term, Method, Onset, Scales, Segment, Window, WindowError, acceptance, field_q016,
 };
 use crate::guard::{self, Ledger, Way};
 use crate::inputs::{Inputs, Measured, Quantity, Source, ThermalInputs};
@@ -62,8 +61,8 @@ use crate::state::{self, State, field};
 
 pub const STEP: &str = "window";
 pub const RESULT: &str = "results/window.json";
-const METHOD: &str = "window-term-onsets";
-const REVISION: u32 = 1;
+pub const METHOD: &str = "window-term-onsets";
+pub const REVISION: u32 = 2;
 /// The notebook's duties, its onsets' 25, 27 and 29 % as osc-lab wrote
 /// them (`pct_q15`).
 pub const NOTEBOOK_Q15: [i16; 3] = [8191, 8847, 9502];
@@ -73,6 +72,11 @@ pub const FLOOR_TIMES: u32 = 2;
 pub const EACH: usize = 4;
 pub const SET: usize = 2 * NOTEBOOK_Q15.len() * EACH;
 pub const SETS_MAX: usize = 2;
+
+/// The units the step tells: [`SET`] onsets a set, `sets` sets taken.
+pub fn units(sets: usize) -> u32 {
+    (SET * sets) as u32
+}
 pub const ONSET_S: f64 = 0.050;
 pub const COAST_S: f64 = 0.500;
 /// The longest wait past [`COAST_S`] for a shaft that is not yet still.
@@ -82,10 +86,10 @@ pub const STILL_MAX_S: f64 = 2.0;
 pub const BAND_SHARE: f64 = 0.20;
 /// The least an onset's worst case keeps from either stop, counts.
 pub const INSET_COUNTS: f64 = 300.0;
-/// Onsets through the gate, of every [`SET`].
-pub const GATED_MIN: usize = 20;
 /// The name `fit::window::acceptance` gives the direction check.
 pub const DIRECTIONS: &str = "the two directions within 10 %";
+/// The fit's check of the firmware's bound on the term.
+pub const FENCE: &str = "g_window_q016 x r_q12 <= 2^25";
 const Q15: f64 = 32768.0;
 const PRICE_WORDS: &str = "the probe's pricing R (planning grade)";
 
@@ -202,55 +206,53 @@ pub fn still(readings: &[f64], band: f64) -> bool {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum After {
     Accept,
-    /// The direction check alone warned: one more set, all fitted.
+    /// The two directions differ by over 10 %: one more set, all fitted.
     Second,
     Refuse,
 }
 
-/// The second-set rule, `sets` taken so far.
-pub fn after(checks: &[Check], sets: usize) -> After {
+/// The second-set rule, `apart` the fit's two directions over 10 %, `sets`
+/// taken so far.
+pub fn after(checks: &[Check], apart: bool, sets: usize) -> After {
     if checks.iter().any(|c| c.verdict == Verdict::Fail) {
         After::Refuse
-    } else if sets < SETS_MAX
-        && checks
-            .iter()
-            .any(|c| c.name == DIRECTIONS && c.verdict == Verdict::Warn)
-    {
+    } else if sets < SETS_MAX && apart {
         After::Second
     } else {
         After::Accept
     }
 }
 
-fn bound_of(name: &str) -> &'static str {
+/// The fit's check as the step names it, the range left out.
+fn reported_name(name: &str) -> &str {
     match name {
-        "per-period rms <= 1 mA" => "at most 1 mA",
-        "L / R inside 2 to 8 periods" => "2 to 8 PWM periods",
-        DIRECTIONS => "within 10 %: a warning, and once a second set",
-        "g >= 0" => "at least 0",
-        "g_window_q016 x r_q12 <= 2^25" => {
-            "at most 2^25, the firmware's bound, at this run's seated R"
-        }
-        "L and R inside the grid" => "off the grid's edge",
-        _ => "the notebook's acceptance",
+        "per-period rms <= 1 mA" => "per-period rms",
+        "L / R inside 2 to 8 periods" => "L / R",
+        DIRECTIONS => "the two directions apart",
+        "g >= 0" => "g",
+        "L and R inside the grid" => "L and R on the grid's edge",
+        other => other,
     }
 }
 
-/// The fit's acceptance as the step judges it: the direction check warns,
-/// every other refuses.
+/// The fit's acceptance as the step reports it: the firmware's bound on
+/// the term refuses, every other is reported.
 pub fn verdicts(fit: &[term::Check]) -> Vec<Check> {
     fit.iter()
-        .map(|c| Check {
-            name: c.name.into(),
-            value: c
+        .map(|c| {
+            let value = c
                 .value
-                .map_or("nothing to judge".into(), |v| format!("{v:.4} {}", c.unit)),
-            bound: bound_of(c.name).into(),
-            verdict: match (c.pass, c.name == DIRECTIONS) {
-                (true, _) => Verdict::Pass,
-                (false, true) => Verdict::Warn,
-                (false, false) => Verdict::Fail,
-            },
+                .map_or("nothing to read".into(), |v| format!("{v:.4} {}", c.unit));
+            if c.name == FENCE {
+                Check {
+                    name: c.name.into(),
+                    value,
+                    bound: "at most 2^25, the firmware's bound, at this run's seated R".into(),
+                    verdict: if c.pass { Verdict::Pass } else { Verdict::Fail },
+                }
+            } else {
+                Check::reported(reported_name(c.name), value)
+            }
         })
         .collect()
 }
@@ -296,26 +298,9 @@ pub fn gate_said(o: &Onset, ramp: Option<&[u16]>, m: &Method) -> Option<String> 
     Some(format!("onset {}: {}", o.seg, why.join("; ")))
 }
 
-/// The least of `n` onsets through the gate.
-pub fn gated_min(n: usize) -> usize {
-    (GATED_MIN * n).div_ceil(SET)
-}
-
 pub fn gate_check(onsets: &[Onset], n: usize) -> Check {
     let k = onsets.iter().filter(|o| o.ok).count();
-    Check {
-        name: "onsets through the gate".into(),
-        value: format!("{k} of {n}"),
-        bound: format!(
-            "at least {GATED_MIN} of every {SET}: {} of {n}",
-            gated_min(n)
-        ),
-        verdict: if k >= gated_min(n) {
-            Verdict::Pass
-        } else {
-            Verdict::Fail
-        },
-    }
+    Check::reported("onsets through the gate", format!("{k} of {n}"))
 }
 
 /// One onset as captured: its rows from the commit on.
@@ -352,6 +337,8 @@ pub struct Judged {
     pub checks: Vec<Check>,
     /// The gate's reason for each onset it set aside.
     pub aside: Vec<String>,
+    /// The fit's two directions differ by over 10 %.
+    pub apart: bool,
 }
 
 /// The shots gated as one session, fitted and judged: the gate's count,
@@ -370,6 +357,7 @@ pub fn judge(shots: &[Shot], s: &Scales, m: &Method, r_q12: u16) -> Judged {
             window: Err(e),
             checks,
             aside,
+            apart: false,
         }
     };
     let mut ons = match term::onsets(0, &segments(shots), m) {
@@ -390,13 +378,15 @@ pub fn judge(shots: &[Shot], s: &Scales, m: &Method, r_q12: u16) -> Judged {
     let mut checks = vec![gate_check(&ons, shots.len())];
     match term::fit(&ons, s, m) {
         Ok(w) => {
-            checks.extend(verdicts(&acceptance(&w, s, r_q12)));
+            let fit = acceptance(&w, s, r_q12);
+            checks.extend(verdicts(&fit));
             Judged {
                 onsets: ons,
                 ramp,
                 window: Ok(w),
                 checks,
                 aside,
+                apart: fit.iter().any(|c| c.name == DIRECTIONS && !c.pass),
             }
         }
         Err(e) => failed(e, ons, ramp, checks, aside),
@@ -404,29 +394,21 @@ pub fn judge(shots: &[Shot], s: &Scales, m: &Method, r_q12: u16) -> Judged {
 }
 
 /// The fit's scales, nominal: the sense block read off the servo, the
-/// terminal offset 0, the board's edge lags and its crest read.
+/// board's terminal offset (V_on is read over it, as the window-term
+/// notebook reads it), its edge lags and its crest read.
 pub fn scales(
     sense: &rest::Sense,
     board: &Board,
     pwm_arr: u16,
     v_window_min_ticks: u16,
 ) -> Result<Scales, Refused> {
-    let edges = board.burst_edges.ok_or_else(|| {
-        Refused(format!(
-            "the board's description ({}) holds no bridge edge lags (burst_edges): the onsets cannot be read",
-            board.name
-        ))
-    })?;
-    let w = board.window_read.as_ref().ok_or_else(|| {
-        Refused(format!(
-            "the board's description ({}) holds no crest read (window_read): the onsets cannot be read",
-            board.name
-        ))
-    })?;
+    let c = board.stage_1("the onsets cannot be read")?;
+    let (edges, w, terminal_offset_counts) =
+        (c.burst_edges, c.window_read, c.terminal_offset_counts);
     Ok(Scales {
         counts_per_a: sense.counts_per_a(),
         terminal_counts_per_v: sense.terminal_counts_per_v(),
-        terminal_offset_counts: 0.0,
+        terminal_offset_counts,
         tick_hz: sense.tick_hz,
         pwm_arr,
         sample_ticks: w.sample_ticks,
@@ -434,10 +416,7 @@ pub fn scales(
         lag_off_ticks: edges.off_ticks,
         r_brake_ohm: w.r_brake_ohm,
         v_window_min_ticks,
-        settle: Settle {
-            start_ticks: w.settle_start_ticks,
-            q15: w.settle_q15.clone(),
-        },
+        settle: board.settle.clone(),
     })
 }
 
@@ -452,6 +431,8 @@ pub fn r_q12(
         value,
         lo: None,
         hi: None,
+        sd: None,
+        n: None,
         unit: unit.into(),
         source: Source::default(),
     };
@@ -606,7 +587,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &WindowInputs<'_>) -> Result<B
     let np = i.nameplate;
     np.check_user().map_err(Refused)?;
     let thermal = i.thermal.ok_or_else(|| {
-        Refused("no thermal values entered (--thermal): the heat of a drive cannot be priced, so nothing drives".into())
+        Refused("no heat model (the profile's thermal): the heat of a drive cannot be priced, so nothing drives".into())
     })?;
     let line = tel::line(rig.c, rig.id).await?;
     line.admit(Layout::Raw)?;
@@ -628,7 +609,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &WindowInputs<'_>) -> Result<B
         .unwrap_or(0);
     if faults != 0 {
         return Err(Refused(format!(
-            "a fault is latched (fault_flags {faults:#04x}): `osc status` names it"
+            "a fault is latched (fault_flags {faults:#04x}): `osc-bus status` names it"
         )));
     }
     let stored = state
@@ -646,8 +627,8 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &WindowInputs<'_>) -> Result<B
         .speed_row()
         .ok_or_else(|| Refused("the nameplate has no usable no_load".into()))?;
     let travel_deg = np
-        .travel_deg
-        .ok_or_else(|| Refused("the nameplate has no usable travel_deg".into()))?;
+        .rated_travel_deg
+        .ok_or_else(|| Refused("the nameplate has no usable rated_travel_deg".into()))?;
     let sense = rest::Sense::of(&state, rig.d)?;
     let pos = rest::pos_now(rig.c, rig.id, rig.d).await?;
     let band = Band {
@@ -796,6 +777,11 @@ async fn take_set<P: Pipe>(
             if !b.band.holds(pos) {
                 return Err(Halt::Refused(b.band.drifted(pos, p.n - 1)));
             }
+            (rig.tell)(super::Unit {
+                at: p.n as u32,
+                of: units(set + 1).max(p.n as u32),
+                what: "onset",
+            });
             let r = onset_rung(b, format!("onset {}", p.n), p.duty_q15, pos);
             let price = b.env.admit(&r)?;
             inset(&r, &price, b.stops.lo, b.stops.hi).map_err(Halt::Refused)?;
@@ -941,7 +927,7 @@ async fn body<P: Pipe>(
         // the dead-man has nothing to cut
         write(rig, "torque_enable", &[0]).await?;
         let j = judge(&found.shots, &b.scales, &quick, b.r_q12);
-        match after(&j.checks, found.sets) {
+        match after(&j.checks, j.apart, found.sets) {
             After::Second => lines.push(format!(
                 "set {}: the two directions differ by more than 10 %: a second set of {SET}, all fitted",
                 set + 1
@@ -955,12 +941,10 @@ async fn body<P: Pipe>(
 /// What to do when a check refuses the step.
 pub fn advice(name: &str) -> &'static str {
     match name {
-        "onsets through the gate" => {
-            "the onsets did not start from rest: check that nothing touches the horn and that the cable is seated, then run the steps again"
+        "the fit" => {
+            "no onset gave a fit: check that nothing touches the horn and that the cable is seated, then run the steps again"
         }
-        "g >= 0" | "g_window_q016 x r_q12 <= 2^25" => {
-            "a term this board cannot hold: check the motor leads and the board"
-        }
+        FENCE => "a term this board cannot hold: check the motor leads and the board",
         "torque off at the end" => "power the servo off and on",
         _ => {
             "the onsets do not read as an empty winding's: run the steps again; if it is refused again, check the motor leads"
@@ -1029,7 +1013,7 @@ pub async fn window<P: Pipe>(
             what.dedup();
             let gate = judged
                 .as_ref()
-                .filter(|_| failed.iter().any(|c| c.name == "onsets through the gate"))
+                .filter(|_| failed.iter().any(|c| c.name == "the fit"))
                 .map_or(String::new(), |j| {
                     format!(" (the gate: {})", j.aside.join("; "))
                 });
@@ -1127,11 +1111,17 @@ fn result_json(
     let s = &b.scales;
     let w = judged.and_then(|j| j.window.as_ref().ok());
     let mut estimates = Map::new();
-    if let Some(w) = w {
+    if let (Some(w), Some(j)) = (w, judged) {
+        let gated = j.onsets.iter().filter(|o| o.ok).count();
         estimates.insert(
             "g_window_ms".into(),
-            json!({"value": w.g_over_mean_s * 1e3, "lo": null, "hi": null, "unit": "mS",
-                   "source": "open-loop onsets from rest, the window-term notebook's fit on the nominal scales and the board's edge lags: g plus the crest sample's lateness past the window's middle, the term over the period's mean"}),
+            estimate(
+                w.g_over_mean_s * 1e3,
+                w.g_sd_s
+                    .map_or(Scatter::Once(gated), |sd| Scatter::of(sd * 1e3, gated)),
+                "mS",
+                "open-loop onsets from rest, the window-term notebook's fit on the nominal scales, the board's terminal offset and its edge lags: g plus the crest sample's lateness past the window's middle, the term over the period's mean; its sd the bootstrap sd of g over the gated onsets",
+            ),
         );
     }
     let fit = w.map_or(Value::Null, |w| {
@@ -1176,7 +1166,7 @@ fn result_json(
         "fit": fit,
         "gate": judged.map_or(Value::Null, |j| json!({
             "gated": j.onsets.iter().filter(|o| o.ok).count(), "of": found.shots.len(),
-            "least": gated_min(found.shots.len()), "ramp_ticks": j.ramp, "aside": j.aside,
+            "ramp_ticks": j.ramp, "aside": j.aside,
         })),
         "sets": found.sets,
         "onsets": onsets,
@@ -1188,7 +1178,7 @@ fn result_json(
                    "sample_ticks": s.sample_ticks, "lag_on_ticks": s.lag_on_ticks, "lag_off_ticks": s.lag_off_ticks,
                    "r_brake_ohm": s.r_brake_ohm, "v_window_min_ticks": s.v_window_min_ticks,
                    "settle_start_ticks": s.settle.start_ticks, "settle_q15": s.settle.q15,
-                   "source": "the nominal sense block read off the servo, the board's burst_edges tap-on and off lags and its window_read; no terminal offset"},
+                   "source": "the nominal sense block read off the servo, the board's burst_edges tap-on and off lags and its window_read, V_on over the board's terminal_offset_counts (notebooks stage 1 terminal-chain)"},
         "fence": {"r_q12": b.r_q12, "r_25c_ohm": b.stops.r_25c_ohm,
                   "source": "this run's seated R at 25 C (results/stops.json) through the rules' r_q12 on the nominal scales"},
         "drives": {"duties_q15": b.duties, "duties_v": b.duties.map(|q| q as f64 / Q15 * b.rail_v),
@@ -1297,23 +1287,27 @@ mod tests {
     }
 
     #[test]
-    fn the_direction_check_warns_and_every_other_refuses() {
+    fn the_fits_checks_are_reported_and_only_the_fence_refuses() {
         let v = verdicts(&[
             fit_check("per-period rms <= 1 mA", true, Some(0.3)),
             fit_check(DIRECTIONS, false, Some(14.0)),
             fit_check("g >= 0", false, Some(-1.0)),
             fit_check("L and R inside the grid", false, None),
+            fit_check(FENCE, false, Some(4e7)),
         ]);
-        let got: Vec<Verdict> = v.iter().map(|c| c.verdict).collect();
+        let got: Vec<(&str, Verdict)> = v.iter().map(|c| (c.name.as_str(), c.verdict)).collect();
         assert_eq!(
             got,
-            [Verdict::Pass, Verdict::Warn, Verdict::Fail, Verdict::Fail]
+            [
+                ("per-period rms", Verdict::NotJudged),
+                ("the two directions apart", Verdict::NotJudged),
+                ("g", Verdict::NotJudged),
+                ("L and R on the grid's edge", Verdict::NotJudged),
+                (FENCE, Verdict::Fail),
+            ]
         );
-        assert_eq!(v[3].value, "nothing to judge");
-        assert_eq!(
-            verdicts(&[fit_check(DIRECTIONS, false, None)])[0].verdict,
-            Verdict::Warn
-        );
+        assert_eq!(v[3].value, "nothing to read");
+        assert_eq!(v[2].value, "-1.0000 u");
     }
 
     fn check(name: &str, verdict: Verdict) -> Check {
@@ -1326,23 +1320,18 @@ mod tests {
     }
 
     #[test]
-    fn a_second_set_only_on_the_direction_warning_and_once() {
-        let pass = check("g >= 0", Verdict::Pass);
-        let warn = check(DIRECTIONS, Verdict::Warn);
-        let fail = check("per-period rms <= 1 mA", Verdict::Fail);
+    fn a_second_set_only_when_the_directions_are_apart_and_once() {
+        let pass = check("g", Verdict::NotJudged);
+        let fail = check(FENCE, Verdict::Fail);
+        assert_eq!(after(std::slice::from_ref(&pass), false, 1), After::Accept);
+        assert_eq!(after(std::slice::from_ref(&pass), true, 1), After::Second);
         assert_eq!(
-            after(&[pass.clone(), check(DIRECTIONS, Verdict::Pass)], 1),
-            After::Accept
-        );
-        assert_eq!(after(&[pass.clone(), warn.clone()], 1), After::Second);
-        assert_eq!(
-            after(&[pass.clone(), warn.clone()], 2),
+            after(std::slice::from_ref(&pass), true, 2),
             After::Accept,
             "once"
         );
-        assert_eq!(after(&[fail.clone(), warn.clone()], 1), After::Refuse);
-        assert_eq!(after(&[fail], 2), After::Refuse);
-        assert_eq!((gated_min(24), gated_min(48)), (20, 40));
+        assert_eq!(after(&[fail.clone(), pass], true, 1), After::Refuse);
+        assert_eq!(after(&[fail], false, 2), After::Refuse);
     }
 
     #[test]
@@ -1404,6 +1393,8 @@ mod tests {
         log: Log,
         c: Client<Spy>,
         sink: MemSink,
+        before: crate::state::State,
+        told: Vec<crate::steps::Unit>,
     }
 
     /// The step on the simulated servo resting at `pos`, which runs no
@@ -1413,6 +1404,7 @@ mod tests {
         let d = descriptor();
         let (mut c, log) = testkit::servo(pos, on_sent);
         block_on(c.write(ID, addr(&d, "g_window_q016"), &1178u16.to_le_bytes())).expect("g");
+        let before = block_on(crate::state::read(&mut c, ID, &d)).expect("state");
         log.borrow_mut().clear();
         let stored = block_on(c.read(ID, addr(&d, "drive_polarity"), 1)).expect("read")[0] != 0;
         let (np, board, thermal) = (testkit::nameplate(), testkit::board(), testkit::thermal());
@@ -1422,6 +1414,7 @@ mod tests {
             stops_json(stops),
         );
         let clock = testkit::clock();
+        let told = crate::steps::testkit::Told::default();
         let mut sink = MemSink::default();
         let out = {
             let mut rig = Rig {
@@ -1431,6 +1424,7 @@ mod tests {
                 sink: &mut sink,
                 stop,
                 clock: &clock,
+                tell: &told.tell(),
             };
             block_on(window(
                 &mut rig,
@@ -1444,7 +1438,14 @@ mod tests {
                 },
             ))
         };
-        Ran { out, log, c, sink }
+        Ran {
+            out,
+            log,
+            c,
+            sink,
+            before,
+            told: told.take(),
+        }
     }
 
     fn plain(d: &Descriptor, name: &str, data: &[u8]) -> Sent {
@@ -1478,13 +1479,14 @@ mod tests {
         let e = &w.ended;
         assert_eq!(e.way, Way::Refused, "{:?}", e.why);
         assert!(
-            e.why
-                .as_deref()
-                .unwrap_or("")
-                .contains("onsets through the gate 0 of 24"),
+            e.why.as_deref().unwrap_or("").contains(
+                "refused by the fit no onset from rest passed the gates (the gate: onset 1:"
+            ),
             "{:?}",
             e.why
         );
+        testkit::told_in_order(&r.told, &["onset"]);
+        assert!(r.told.iter().all(|u| u.of == units(1)), "{:?}", r.told);
         let d = descriptor();
         let log = r.log.borrow().clone();
         let at = |s: &Sent| log.iter().position(|x| x == s).expect("sent");
@@ -1507,7 +1509,7 @@ mod tests {
                     hold: true
                 },
                 Sent::Write {
-                    addr: addr(&d, "chunk0_addr"),
+                    addr: addr(&d, "tel_chunk0_addr"),
                     data: arm,
                     hold: true
                 },
@@ -1539,6 +1541,17 @@ mod tests {
             1178u16.to_le_bytes()
         );
         assert!(e.exit.torque_off && torque_off(&mut r.c), "{}", e.exit);
+        testkit::as_it_was(&mut r.c, &d, &r.before, true, &e.exit.to_string());
+        // the g_window_q016 written before the step is volatile: the
+        // command's end leaves it, no reboot
+        let mut steps = Vec::new();
+        let left = block_on(crate::install::clear_unsaved(
+            &mut r.c, ID, &d, &r.before, &mut steps,
+        ));
+        assert!(
+            left.expect("reads").is_none() && steps.is_empty(),
+            "{steps:?}"
+        );
         assert!(r.sink.read(RESULT).is_ok(), "the result is kept");
         let res = w.result.as_ref().expect("result");
         assert_eq!(res["g_window_q016"]["stored"], 1178);

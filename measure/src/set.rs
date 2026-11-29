@@ -1,6 +1,6 @@
 //! The set file: the notebooks' format 1 (`oscnb.constants`), so either
 //! tool reads what the other writes. Every CONFIG and CALIB field a host
-//! writes past the bus front, each with its value as `osc dump` prints it,
+//! writes past the bus front, each with its value as `osc-bus dump` prints it,
 //! its class and where it came from, with the wide-code slots, the
 //! position table's state and the sha1 of its points, and the hashes of
 //! that content. A set is generated, never edited: a file whose hashes
@@ -16,6 +16,7 @@ use sha1::{Digest, Sha1};
 use crate::nameplate::Nameplate;
 use crate::pyjson::{self, dumps, hex};
 use crate::rules::{self, Class, Outcome};
+use crate::state;
 
 pub const FORMAT: u64 = 1;
 const CLASSES: [&str; 6] = ["measured", "bench", "datasheet", "policy", "pinned", "none"];
@@ -25,16 +26,14 @@ const WAS: [&str; 2] = ["held", "adopted"];
 
 /// Where a servo answers, not what it is (protocol sec 5): in no set.
 pub const COMMS: [&str; 3] = ["id", "baud_rate_idx", "response_deadline_us"];
-pub const STAMP: &str = "plant_stamp";
 pub const WIDE: &str = "adc_wide_mid_q4";
 /// What this tool never writes, whatever a set holds: the bus front, the
-/// stamp (it is computed), the supply word a capture is matched to its
-/// board by, and the pot force terms, which are tuning for the load.
-pub const NEVER: [&str; 7] = [
+/// supply word a capture is matched to its board by, and the pot force
+/// terms, which are tuning for the load.
+pub const NEVER: [&str; 6] = [
     "id",
     "baud_rate_idx",
     "response_deadline_us",
-    STAMP,
     "vdd_mv",
     "pot_steady_counts_per_a",
     "pot_fast_counts_per_a",
@@ -62,11 +61,11 @@ impl Looser {
 /// The fields whose change is a change of what protects the motor, the
 /// train and the rail, as the notebooks list them (`LOOSER`), read off the
 /// kernel's use of each.
-const LOOSER: [(&str, Looser); 26] = [
+const LOOSER: [(&str, Looser); 25] = [
     ("current_limit_counts", Looser::Up),
-    ("stall_tau_trip_counts", Looser::Up),
-    // the press arms over the continuous current and folds to it; 0 reads as the cap
-    ("i_cont_counts", Looser::Judged),
+    ("collision_trip_counts", Looser::Up),
+    // the press arms over the yield current and folds to it; 0 reads as the cap
+    ("yield_current_counts", Looser::Judged),
     ("stall_release_counts", Looser::Up),
     ("stall_response", Looser::Judged),
     ("stall_time_ticks", Looser::Up),
@@ -75,7 +74,6 @@ const LOOSER: [(&str, Looser); 26] = [
     ("oc_trip_ticks", Looser::Up),
     ("duty_max_q15", Looser::Up),
     ("cutoff_cc", Looser::Up),
-    ("v_undervolt_counts", Looser::Down),
     // 0 turns the fold off
     ("rail_fold_q8", Looser::Judged),
     ("pos_error_counts", Looser::Up),
@@ -96,12 +94,15 @@ const LOOSER: [(&str, Looser); 26] = [
 ];
 /// A protection field a firmware change took out of the table: a set
 /// written while it stood still names it.
-const RETIRED: [(&str, Looser); 1] = [("derate_start_cc", Looser::Up)];
+const RETIRED: [(&str, Looser); 2] = [
+    ("derate_start_cc", Looser::Up),
+    ("v_undervolt_counts", Looser::Down),
+];
 
 /// The fields each bounding field bounds: none is ever over it.
 const BOUNDS: [(&str, &[&str]); 1] = [("speed_ceiling_cps", &["velocity_limit_cps"])];
 
-const TOP: [&str; 13] = [
+const TOP: [&str; 14] = [
     "format",
     "pair",
     "inputs",
@@ -109,6 +110,7 @@ const TOP: [&str; 13] = [
     "wide_codes",
     "pos_table",
     "scale",
+    "center",
     "scales",
     "limits",
     "fields",
@@ -130,7 +132,14 @@ const LEAD: [&str; 10] = [
     "datasheet_candidate",
 ];
 
+/// Whether the firmware took `name` out of the table: a set written while it
+/// stood still names it, and nothing writes or checks it.
+pub fn retired(name: &str) -> bool {
+    RETIRED.iter().any(|(n, _)| *n == name)
+}
+
 pub fn looser(name: &str) -> Option<Looser> {
+    let name = state::current(name);
     LOOSER
         .iter()
         .chain(RETIRED.iter())
@@ -143,6 +152,43 @@ fn protection_of(name: &str) -> Value {
         Some(l) => json!({"looser": l.word()}),
         None => Value::Null,
     }
+}
+
+/// The raw count the table reads as `counts` (oscnb `postable.Table.counts`):
+/// the line of the format between the points, inverted over every code.
+pub fn raw_at(points: &[i16; INTERVALS], counts: f64) -> f64 {
+    let grid = (1usize << osc_servo_core::pos_lut::GRID_SHIFT) as f64;
+    let c = |i: usize| points.get(i).copied().unwrap_or(0) as f64;
+    let codes: Vec<f64> = (0..=osc_servo_core::adc::ADC_MASK).map(f64::from).collect();
+    let lin: Vec<f64> = codes
+        .iter()
+        .map(|&r| {
+            let i = ((r / grid) as usize).min(INTERVALS - 1);
+            r + c(i) + (c(i + 1) - c(i)) * (r - grid * i as f64) / grid
+        })
+        .collect();
+    crate::fit::interp(counts, &lin, &codes, codes[0], codes[codes.len() - 1])
+}
+
+/// Where an angle map crosses 0 deg, the servo's center (protocol sec
+/// 5.5): the table count and its raw through `points`; none for a map of no
+/// span, unset.
+pub fn map_center(
+    points: &[i16; INTERVALS],
+    raw: (i64, i64),
+    angle_cdeg: (i64, i64),
+) -> Option<(f64, f64)> {
+    let span = (angle_cdeg.1 - angle_cdeg.0) as f64;
+    let (lo, hi) = (raw.0 as f64, raw.1 as f64);
+    if span == 0.0 || hi <= lo {
+        return None;
+    }
+    let counts = lo + (0.0 - angle_cdeg.0 as f64) * (hi - lo) / span;
+    Some((counts, raw_at(points, counts)))
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
 }
 
 /// The sha1 a table's 256 points are named by: i16 LE in a row.
@@ -447,21 +493,63 @@ impl SetFile {
             .unwrap_or("")
     }
 
-    /// Every field's value, in the set's order.
+    /// Every field's value, in the set's order, by today's names.
     pub fn values(&self) -> Vec<(&str, &Value)> {
         self.doc
             .get("fields")
             .and_then(Value::as_object)
             .map(|f| {
                 f.iter()
-                    .filter_map(|(n, e)| Some((n.as_str(), e.get("value")?)))
+                    .filter_map(|(n, e)| Some((state::current(n), e.get("value")?)))
                     .collect()
             })
             .unwrap_or_default()
     }
 
+    /// The value of the field today's descriptor calls `name`.
     pub fn value(&self, name: &str) -> Option<&Value> {
-        self.doc.get("fields")?.get(name)?.get("value")
+        let fields = self.doc.get("fields")?;
+        let old = state::RENAMED.iter().find(|(_, new)| *new == name);
+        fields
+            .get(name)
+            .or_else(|| old.and_then(|(old, _)| fields.get(*old)))?
+            .get("value")
+    }
+
+    /// Where the set puts 0 deg (`center`), none in a set written before it
+    /// said.
+    pub fn center(&self) -> Option<&Value> {
+        self.doc.get("center")
+    }
+
+    /// A line a field: its value, unit and spread, `+/- p %` of its band
+    /// or `nominal` with none.
+    pub fn terms(&self) -> Vec<String> {
+        let Some(fields) = self.doc.get("fields").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        fields
+            .iter()
+            .map(|(name, e)| {
+                let band = e
+                    .get("band")
+                    .and_then(Value::as_array)
+                    .and_then(|b| Some((b.first()?.as_i64()?, b.get(1)?.as_i64()?)));
+                let value = e.get("value").and_then(Value::as_i64);
+                let spread = match (value, band) {
+                    (Some(v), Some(b)) => match spread_pct(v, b) {
+                        Some(p) => format!("+/- {p:.2} %"),
+                        None => format!("band {} to {}", b.0, b.1),
+                    },
+                    _ => "nominal".into(),
+                };
+                format!(
+                    "{name} {} {} {spread}",
+                    e.get("value").map_or(String::new(), dumps),
+                    e.get("unit").and_then(Value::as_str).unwrap_or("")
+                )
+            })
+            .collect()
     }
 
     /// The slots, none when the set holds none.
@@ -521,7 +609,7 @@ fn entry(v: &Value) -> String {
     dumps(&Value::Object(ordered))
 }
 
-/// A field's value as `osc dump` prints it and a set holds it: a number,
+/// A field's value as `osc-bus dump` prints it and a set holds it: a number,
 /// `on`/`off`, an enum as `Name (n)`, the gear class as `n (name)`, bytes
 /// as spaced hex.
 pub fn text_of(f: &Field, bytes: &[u8]) -> Value {
@@ -565,7 +653,7 @@ pub fn bytes_of(f: &Field, v: &Value) -> Result<Vec<u8>, SetError> {
             dumps(v)
         ))
     };
-    // `osc dump`'s text less the note in parentheses after a name or a number
+    // `osc-bus dump`'s text less the note in parentheses after a name or a number
     let plain = match v {
         Value::String(s) => match s.find(" (") {
             Some(at) if s.ends_with(')') => s[..at].to_string(),
@@ -669,8 +757,16 @@ pub struct FromRules<'a> {
     pub files: &'a [(String, String, String)],
 }
 
+/// A derived field's spread: half its band (the rule again at each end of
+/// every banded input, a measured one's band one sd either side) over its
+/// value, percent to 0.01.
+pub fn spread_pct(value: i64, band: (i64, i64)) -> Option<f64> {
+    (value != 0).then(|| (5000.0 * (band.1 - band.0) as f64 / (value as f64).abs()).round() / 100.0)
+}
+
 /// A set file from what the rules gave: a refused field refuses the set;
-/// a held field and a tuning field are left out, each said in a note.
+/// a held field and a tuning field are left out, and a field stored at a
+/// bound is kept there, each said in a note.
 pub fn from_rules(
     set: &rules::Set,
     r: &FromRules,
@@ -701,7 +797,12 @@ pub fn from_rules(
                 ));
                 continue;
             }
-            Outcome::Bound(e) => e,
+            Outcome::Bound(e) => {
+                if let Some(c) = &e.clamp {
+                    notes.push(format!("{}: {c}", f.name));
+                }
+                e
+            }
             Outcome::Held(m) => {
                 notes.push(format!(
                     "{}: left out, its rule reads {}, which is not there",
@@ -724,6 +825,9 @@ pub fn from_rules(
         entry.insert("class".into(), class.into());
         if let Some((lo, hi)) = e.band {
             entry.insert("band".into(), json!([lo, hi]));
+            if let Some(p) = spread_pct(e.value, (lo, hi)) {
+                entry.insert("spread_pct".into(), p.into());
+            }
         }
         if class == "datasheet" {
             entry.insert("document".into(), r.nameplate.document.clone().into());
@@ -782,6 +886,14 @@ pub fn from_rules(
     doc.insert("pos_table".into(), pos_table);
     if r.counts_per_deg.is_some() {
         doc.insert("scale".into(), scale);
+    }
+    if let Some(c) = &set.center {
+        let raw = r.table.map_or(c.counts, |t| raw_at(&t.points, c.counts));
+        doc.insert(
+            "center".into(),
+            json!({"counts": round2(c.counts), "raw": round2(raw), "offset_deg": round2(c.offset_deg),
+                   "asked_offset_deg": c.asked_offset_deg, "clamped": c.said.is_some()}),
+        );
     }
     doc.insert("fields".into(), Value::Object(fields));
     doc.insert("previous".into(), Value::Null);

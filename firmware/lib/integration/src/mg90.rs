@@ -23,7 +23,9 @@ use osc_servo_core::{
 };
 
 use crate::plant::{self, BIAS, FakeIo, FakeMotor, FakeSensors, lut_live, seed, vbus_raw};
-use crate::sim::{DEV_V006_BEMF_MIN_TICKS, DEV_V006_I_SETTLE_GAIN, DEV_V006_SENSE};
+use crate::sim::{
+    DEV_V006_BEMF_MIN_TICKS, DEV_V006_I_SETTLE_GAIN, DEV_V006_RAIL_FLOOR_COUNTS, DEV_V006_SENSE,
+};
 
 /// 7.1 V in vmotor-tap counts.
 pub const VBUS: f64 = 2880.0;
@@ -97,11 +99,12 @@ pub const MOTOR: Motor = Motor {
     fv: FV,
 };
 
-/// The generic rig's timing with the board's back-EMF observer floor and
-/// its shunt settle bands.
+/// The generic rig's timing with the board's back-EMF observer floor, its
+/// shunt settle bands and its rail floor.
 pub const TIMING: KernelTiming = KernelTiming {
     bemf_min_ticks: DEV_V006_BEMF_MIN_TICKS,
     i_settle_gain: DEV_V006_I_SETTLE_GAIN,
+    rail_floor_counts: DEV_V006_RAIL_FLOOR_COUNTS,
     ..plant::TIMING
 };
 
@@ -310,7 +313,6 @@ impl Mg90 {
             vmotor_a_trough: va,
             vmotor_b: vb,
             vmotor_b_trough: vb,
-            vref_raw: 1489,
             vbus_raw: vbus_raw(m.vbus as u16),
             ntc_raw: NTC_RAW,
         }
@@ -380,23 +382,22 @@ pub fn rig(lut: &[i16; POINTS], cfg: impl FnOnce(&mut ControlTable)) -> Shared {
         c.limits.current_limit_counts = 280;
         c.limits.stall_response = StallResponse::Yield;
         c.limits.stall_time_ticks = ms_ticks(500);
-        c.limits.i_cont_counts = 168;
+        c.limits.yield_current_counts = 168;
         c.limits.stall_release_counts = 84;
-        c.limits.stall_tau_trip_counts = 2182;
+        c.limits.collision_trip_counts = 2182;
         c.limits.oc_trip_counts = 1843;
         c.limits.oc_trip_ticks = 8;
         c.limits.openloop_zero_brake = false;
-        c.thermal.v_undervolt_counts = 1200;
         c.fusion.l1_q016 = 8640;
         c.fusion.l2_q88 = 3180;
         c.fusion.l3_q88 = 81;
         c.fault_cfg.pos_error_counts = 400;
         let cal = &mut t.calib;
-        cal.sense.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
-        cal.sense.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
+        cal.timing.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
+        cal.timing.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
         cal.motor.r_q12 = q(R, 12);
-        cal.motor.ke_vpc_q = q(KE, 12);
-        cal.motor.recip_ke_q = q(1.0 / KE, 10);
+        cal.motor.ke_vpc_q412 = q(KE, 12);
+        cal.motor.recip_ke_q610 = q(1.0 / KE, 10);
         cal.motor.b_i_q313 = q(B * DECIM_MED as f64, 13);
         cal.motor.fric_fc_counts = q(FC, 0);
         cal.motor.fric_fv_q016 = q(FV, 16);
@@ -459,8 +460,8 @@ pub(crate) mod tests {
         drag: Option<(f64, f64)>,
     ) {
         let (m, r) = sh.table.with(|t| (t.calib.motor, stored_r(t)));
-        let ke = m.ke_vpc_q as f64 / 4096.0;
-        let recip = m.recip_ke_q as f64 / 1024.0;
+        let ke = m.ke_vpc_q412 as f64 / 4096.0;
+        let recip = m.recip_ke_q610 as f64 / 1024.0;
         let (fc, fv) = drag.unwrap_or((m.fric_fc_counts as f64, m.fric_fv_q016 as f64 / 65536.0));
         let fric = |omega: f64| fc + fv * omega;
         // the winding's current, the shunt's sample and the window term the
@@ -527,7 +528,7 @@ pub(crate) mod tests {
             );
         }
 
-        let floor = sh.table.with(|t| t.calib.sense.i_window_min_ticks);
+        let floor = sh.table.with(|t| t.calib.timing.i_window_min_ticks);
         let past = DEV_V006_I_SETTLE_GAIN.start_ticks + 8 * DEV_V006_I_SETTLE_GAIN.q15.len() as u16;
         for ticks in floor..=past {
             let (i, sample, w) = held(ticks);

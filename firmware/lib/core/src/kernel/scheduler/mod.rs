@@ -55,6 +55,11 @@ pub struct KernelTiming {
     /// Board data: the shunt amplifier's settle gain by drive width
     /// (`window::i_from_frame`).
     pub i_settle_gain: window::SettleGain,
+    /// Board data: the lowest rail the board reads, in the rail estimate's
+    /// vcounts: under it the chip's supply, the ADC's reference, leaves
+    /// regulation and the reading stops falling. The rail fold reaches zero here, and the voltage
+    /// math and the supply reciprocal floor the rail at it.
+    pub rail_floor_counts: u16,
     /// The brush term's bound on a half's current deviation, `sum_i` units:
     /// `bemf::BRUSH_DEV_MA` through the board's sense chain
     /// (`bemf::brush_dev_max`), within `bemf::brush_dev_max_fits`.
@@ -75,8 +80,7 @@ pub struct KernelTiming {
 /// is read once per period; CONFIG and CALIB only into `cfg`, between
 /// commits (`Shared::config_seq`). The kernel is the sole writer of TELEMETRY
 /// tick (its frame and `sample_tick` excepted: the ADC DMA and the tick ISR
-/// land them ahead of the kernel), estimates, refs, mode and limits (`data_flags`
-/// excepted: boot and dispatch write it, the kernel reads) and the
+/// land them ahead of the kernel), estimates, refs, mode and limits, and the
 /// `fault_flags` byte; TELEMETRY-EXT `health` belongs to the chip side.
 pub struct Kernel<I: ControlIo, T: TelStream = ()> {
     pub io: I,
@@ -144,10 +148,11 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         #[cfg(not(feature = "experiment"))]
         self.medium.r_hat(&self.cfg, shared, &mut self.cmd);
         let p = shared.table.region_ptr();
-        // SAFETY: sole-telemetry-writer contract (type doc); volatile store.
+        // SAFETY: sole-telemetry-writer contract (type doc); volatile stores.
         unsafe {
-            (&raw mut (*p).telemetry_ext.limits_ext.window_v_floor_q15)
-                .write_volatile(self.cfg.v_floor_q15);
+            (&raw mut (*p).telemetry.refs.window_v_floor_q15).write_volatile(self.cfg.v_floor_q15);
+            #[cfg(not(feature = "experiment"))]
+            (&raw mut (*p).telemetry.state.refused_modes).write_volatile(self.cfg.belt);
         }
     }
 
@@ -161,7 +166,7 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         let p = shared.table.region_ptr();
         // SAFETY: sole-telemetry-writer contract (type doc); volatile store.
         unsafe {
-            (&raw mut (*p).telemetry.limits.window_floor_q15).write_volatile(self.cfg.ol_floor_q15);
+            (&raw mut (*p).telemetry.refs.window_floor_q15).write_volatile(self.cfg.ol_floor_q15);
         }
         self.take_config(shared);
         #[cfg(not(feature = "experiment"))]
@@ -250,10 +255,12 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         }
         self.fast
             .measure_voltage(&meas, &self.cfg, &self.faults, shared);
-        // No burst starts on the take's phase, nor while a take is pending.
-        // Asked only at a start: a count read every tick costs every tick.
-        self.tel
-            .on_publish(|| phase == phase::SPARE_A || shared.config_seq() != self.config_seq);
+        // A burst starts on CONTROL or SPEED alone, never while a take is
+        // pending. Asked only at a start: a count read every tick costs
+        // every tick.
+        self.tel.on_publish(|| {
+            !table::burst_starts(phase as usize) || shared.config_seq() != self.config_seq
+        });
         // the experiment's dead-man counts bus silence by the medium period,
         // and a burst is the host silent by design: the TEL stream is in
         // hand here; the production half counts at CONTROL (`Medium::step`)
@@ -268,9 +275,9 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         // TRAJECTORY, the longest phase, straight from here: one call, not
         // the step's frame and dispatch around a second
         #[cfg(not(feature = "experiment"))]
-        let staged = if phase == phase::TRAJECTORY {
+        let held = if phase == phase::TRAJECTORY {
             self.medium
-                .trajectory(&self.cfg, &self.faults, &mut self.cmd)
+                .trajectory(&self.cfg, &self.faults, &mut self.cmd, shared.frame().pos())
         } else {
             self.medium.step(
                 phase,
@@ -283,7 +290,7 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
             )
         };
         #[cfg(feature = "experiment")]
-        let staged = self.medium.step(
+        let held = self.medium.step(
             phase,
             &self.cfg,
             shared,
@@ -291,7 +298,7 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
             &mut self.fast,
             &mut self.cmd,
         );
-        if staged {
+        if held {
             self.tel.hold();
         }
         self.tel.on_tick_end();
@@ -316,7 +323,7 @@ impl<I: ControlIo, T: TelStream> Kernel<I, T> {
         // SAFETY: sole-telemetry-writer contract (type doc): the tick;
         // volatile stores.
         unsafe {
-            (&raw mut (*p).telemetry.mode.fault_code).write_volatile(self.faults.code());
+            (&raw mut (*p).telemetry.state.fault_code).write_volatile(self.faults.code());
             (&raw mut (*p).telemetry.common.fault_flags).write_volatile(self.faults.mask());
         }
     }

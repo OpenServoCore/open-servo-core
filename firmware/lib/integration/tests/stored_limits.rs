@@ -10,17 +10,14 @@
 use osc_integration::mg90::{self, Mg90};
 use osc_integration::mg90_d;
 use osc_integration::plant::{BIAS, FakeIo, RlPlant, TIMING, duty_of, kernel, last_cmd};
-use osc_integration::sim::{DEV_V006_SENSE as SENSE, DEV_V006_SENSE_EXT as SENSE_EXT};
+use osc_integration::sim::{
+    DEV_V006_DEFAULTS as DEFAULTS, DEV_V006_PROTECTION as PROTECTION, DEV_V006_SENSE as SENSE,
+    DEV_V006_SENSE_EXT as SENSE_EXT,
+};
 use osc_servo_core::estimator::thermal::{NtcCfg, ThermCfg, WindingTherm, ntc_cc};
 use osc_servo_core::kernel::DECIM_MED;
-use osc_servo_core::kernel::phases::loops::faults::{BIT_DATA, CODE_DATA};
-use osc_servo_core::regions::config::{
-    DEFAULT_RAIL_SOURCE_MOHM, DEFAULT_V_UNDERVOLT_MV, rail_fold_q8, vmotor_counts,
-};
-use osc_servo_core::{
-    BaudRate, ConfigDefaults, CurrentDefaults, ImageState, Kernel, Mode, MotorCmd, RegionStorage,
-    Shared,
-};
+use osc_servo_core::kernel::phases::loops::faults::{BIT_CONFIG, CODE_CONFIG};
+use osc_servo_core::{ImageState, Kernel, Mode, MotorCmd, ProtectionSeed, RegionStorage, Shared};
 
 /// The set of record's speed ceiling, c/s: the maker's 600 deg/s at
 /// 4.8 V derated by 2/3, on the set's 20.13 counts per degree, 8050.65
@@ -34,11 +31,11 @@ const FLAG_UNSET: u8 = 1 << 5;
 
 fn faults(sh: &Shared) -> (u8, u8) {
     sh.table
-        .with(|t| (t.telemetry.common.fault_flags, t.telemetry.mode.fault_code))
+        .with(|t| (t.telemetry.common.fault_flags, t.telemetry.state.fault_code))
 }
 
 fn limit_flags(sh: &Shared) -> u8 {
-    sh.table.with(|t| t.telemetry.limits.limit_flags)
+    sh.table.with(|t| t.telemetry.state.limit_flags)
 }
 
 /// The record rig at rest at `lin`, torque off, `cfg` over the set.
@@ -212,7 +209,7 @@ fn drives(cmds: &[(f64, MotorCmd)]) -> bool {
 }
 
 /// The record's set with the current cap at 0, its unset value: every
-/// closed mode is refused at the enable with the data fault, nothing
+/// closed mode is refused at the enable with the config fault, nothing
 /// drives, and `limit_flags` says a limit is unset with torque off and on.
 /// OpenLoop still runs, under the board's own trip. On main the closed
 /// modes run on a zero band without a fault, and OpenLoop's band is shut.
@@ -230,7 +227,7 @@ fn a_servo_with_its_cap_unset_refuses_closed_loop_and_runs_openloop() {
             l.goal_position = 1900;
         });
         let cmds = run(&mut k, &sh, &mut p, 2 * DECIM_MED as u32);
-        assert_eq!(faults(&sh), (BIT_DATA, CODE_DATA), "{mode:?}");
+        assert_eq!(faults(&sh), (BIT_CONFIG, CODE_CONFIG), "{mode:?}");
         assert!(
             cmds[DECIM_MED as usize..]
                 .iter()
@@ -253,7 +250,7 @@ fn a_servo_with_its_cap_unset_refuses_closed_loop_and_runs_openloop() {
 }
 
 /// A live write of a zero cap under a running loop stops it: the take
-/// carries the unset limit and the next CONTROL latches the data fault,
+/// carries the unset limit and the next CONTROL latches the config fault,
 /// so within two medium periods of the commit nothing drives. On main the
 /// loop runs on a zero band, braking, with no fault.
 #[test]
@@ -274,7 +271,7 @@ fn a_live_zero_cap_write_stops_a_running_closed_loop() {
             .with_mut(|t| t.config.limits.current_limit_counts = 0);
         sh.config_commit_end();
         let cmds = run(&mut k, &sh, &mut p, 3 * DECIM_MED as u32);
-        assert_eq!(faults(&sh), (BIT_DATA, CODE_DATA), "{mode:?}");
+        assert_eq!(faults(&sh), (BIT_CONFIG, CODE_CONFIG), "{mode:?}");
         assert!(
             cmds[2 * DECIM_MED as usize..]
                 .iter()
@@ -292,34 +289,12 @@ fn a_live_zero_cap_write_stops_a_running_closed_loop() {
 #[test]
 fn the_factory_block_refuses_current_mode_and_runs_openloop() {
     let sh = Shared::new();
-    sh.table.seed_config_defaults(
-        &ConfigDefaults {
-            pos_min_phys_counts: 0,
-            pos_max_phys_counts: 4095,
-            id: 1,
-            baud: BaudRate::B1000000,
-            response_deadline_us: 500,
-        },
-        &CurrentDefaults::from_sense(SENSE.shunt_r_mohm, SENSE.gain_milli, SENSE.vdd_mv),
-        vmotor_counts(
-            DEFAULT_V_UNDERVOLT_MV,
-            SENSE.vmotor_div_top as u32,
-            SENSE.vmotor_div_bot as u32,
-            SENSE.vdd_mv,
-        ),
-        rail_fold_q8(
-            DEFAULT_RAIL_SOURCE_MOHM,
-            SENSE.shunt_r_mohm,
-            SENSE.gain_milli,
-            SENSE.vdd_mv,
-            SENSE.vmotor_div_top as u32,
-            SENSE.vmotor_div_bot as u32,
-        ),
-    );
+    sh.table
+        .seed_config_defaults(&DEFAULTS, &ProtectionSeed::from_sense(&PROTECTION, &SENSE));
     sh.table
         .seed_calib_sense(&SENSE, &SENSE_EXT, TIMING.pwm_arr);
     sh.table.seed_current_bias(BIAS);
-    sh.publish_data_state(ImageState::Virgin, ImageState::Virgin);
+    sh.publish_data_state(ImageState::Defaults, ImageState::Defaults);
     let mut k = kernel();
     let mut p = RlPlant::new(1500);
     let mut run = |sh: &Shared, ticks: u32| -> Vec<MotorCmd> {
@@ -355,7 +330,7 @@ fn the_factory_block_refuses_current_mode_and_runs_openloop() {
         t.control.lifecycle.torque_enable = true;
     });
     let cmds = run(&sh, 1_000);
-    assert_eq!(faults(&sh), (BIT_DATA, CODE_DATA), "Current mode");
+    assert_eq!(faults(&sh), (BIT_CONFIG, CODE_CONFIG), "Current mode");
     assert!(
         cmds[DECIM_MED as usize..]
             .iter()

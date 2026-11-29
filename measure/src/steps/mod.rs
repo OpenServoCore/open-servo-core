@@ -13,6 +13,7 @@ pub mod seek;
 pub mod shunt;
 pub mod spins;
 pub mod stops;
+pub mod table;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod verify;
@@ -26,7 +27,7 @@ use osc_client::{Client, Error, Id, pipe::Pipe};
 use serde_json::{Map, Value, json};
 
 use crate::capture::meta;
-use crate::capture::rows::Layout;
+use crate::capture::rows::{Layout, TelFrame};
 use crate::capture::tel::{self, Burst, StreamCfg};
 use crate::guard::{Exit, Way};
 use crate::install::Refused;
@@ -43,7 +44,22 @@ pub struct Rig<'a, P: Pipe> {
     pub stop: &'a AtomicBool,
     /// The host's clock, unix seconds: the browser's and the CLI's own.
     pub clock: &'a dyn Fn() -> f64,
+    /// Told each unit of the step's progress as it begins, only with the
+    /// shaft at rest: it reads no clock, sends nothing and writes nothing.
+    pub tell: &'a dyn Fn(Unit),
 }
+
+/// A unit of a step's progress: unit `at` of `of` begins. `at <= of`, and
+/// `of` never falls within a step; a retake tells its unit again.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Unit {
+    pub at: u32,
+    pub of: u32,
+    pub what: &'static str,
+}
+
+/// A rig's `tell` that tells no one.
+pub fn untold(_: Unit) {}
 
 /// Why a step stops short.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +145,20 @@ impl Verdict {
     }
 }
 
+/// The bound of a reading the tool reports and the user judges.
+pub const REPORTED: &str = "reported";
+
 impl Check {
+    /// A reading said with its numbers and no range.
+    pub fn reported(name: &str, value: String) -> Self {
+        Check {
+            name: name.into(),
+            value,
+            bound: REPORTED.into(),
+            verdict: Verdict::NotJudged,
+        }
+    }
+
     pub fn said(&self) -> String {
         format!(
             "{}: {} ({}): {}",
@@ -143,6 +172,69 @@ impl Check {
     pub fn json(&self) -> Value {
         json!({"name": self.name, "value": self.value, "bound": self.bound, "verdict": self.verdict.word()})
     }
+}
+
+/// What a step's estimate stands on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scatter {
+    /// One sd over `n` repeats.
+    Sd(f64, usize),
+    /// `n` readings, no spread over repeats: one hold, one fit.
+    Once(usize),
+    /// No reading: a part's or a design value.
+    Nominal,
+}
+
+impl Scatter {
+    /// The sd over `n` repeats where it is a number, else `n` readings.
+    pub fn of(sd: f64, n: usize) -> Self {
+        if sd.is_finite() && n > 1 {
+            Scatter::Sd(sd, n)
+        } else {
+            Scatter::Once(n)
+        }
+    }
+}
+
+/// A step's estimate: its value, its sd and repeat count, the band one sd
+/// either side as the notebooks' `results.mean_sd` writes it, its unit and
+/// source. `n` null is a nominal value.
+pub fn estimate(value: f64, s: Scatter, unit: &str, source: &str) -> Value {
+    let (sd, n) = match s {
+        Scatter::Sd(sd, n) => (Some(sd), Some(n)),
+        Scatter::Once(n) => (None, Some(n)),
+        Scatter::Nominal => (None, None),
+    };
+    json!({"value": value, "sd": sd, "n": n, "lo": sd.map(|sd| value - sd),
+           "hi": sd.map(|sd| value + sd), "unit": unit, "source": source})
+}
+
+/// A driven step's result with the worst level 4 successive RAIL-period
+/// pot steps all pass over its drive bursts `driven`, raw counts, the
+/// samples inside the run's pot holes `holes` left out, as
+/// `estimates.pot_step4_counts` ([`crate::screens::step_run`]); nothing
+/// where no burst holds a run of 4.
+pub(crate) fn with_pot_step4(
+    result: &mut Value,
+    driven: &[&[TelFrame]],
+    holes: &crate::screens::Holes,
+    what: &str,
+) {
+    let Some(level) = crate::screens::step_run(driven, crate::screens::SCREEN_RUN, holes) else {
+        return;
+    };
+    let src = format!(
+        "the worst level {} successive RAIL-period pot steps all pass, every phase of the MEDIUM period, over the {} drive bursts of {what}; no run spans a hole in the ticks; samples inside a pot hole left out: {}",
+        crate::screens::SCREEN_RUN,
+        driven.len(),
+        holes.source
+    );
+    result["estimates"][crate::gather::POT_STEP4] = estimate(
+        level as f64,
+        Scatter::Once(driven.len()),
+        "raw counts",
+        &src,
+    );
 }
 
 pub(crate) fn interrupted(stop: &AtomicBool) -> Result<(), Halt> {
@@ -359,4 +451,93 @@ pub(crate) fn mode_value(d: &Descriptor, name: &str) -> Result<u8, Halt> {
         .find(|v| v.name == name)
         .map(|v| v.value)
         .ok_or_else(|| Halt::Refused(format!("the servo's mode names no {name}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Scatter, TelFrame, estimate, with_pot_step4};
+    use serde_json::json;
+
+    /// A driven step's result carries its worst 4-step pot run as an
+    /// estimate over its drive bursts, its own `estimates` block or a new
+    /// one; a step with no run of 4 steps says nothing.
+    #[test]
+    fn a_driven_step_writes_its_worst_four_step_pot_run() {
+        let burst: Vec<TelFrame> = (0..60u64)
+            .map(|t| TelFrame {
+                tick: t,
+                pos: Some(2048 + if (t / 10) % 2 == 0 { 0 } else { 15 }),
+                ..TelFrame::default()
+            })
+            .collect();
+        let mut with = json!({"estimates": {"ke": 1}});
+        let none = crate::screens::Holes::none("no table result given");
+        with_pot_step4(&mut with, &[&burst, &burst[..20]], &none, "the spins");
+        let e = &with["estimates"]["pot_step4_counts"];
+        assert_eq!(
+            (e["value"].as_f64(), e["n"].as_u64()),
+            (Some(15.0), Some(2))
+        );
+        assert_eq!(e["unit"], "raw counts");
+        assert!(
+            e["source"]
+                .as_str()
+                .unwrap()
+                .contains("over the 2 drive bursts of the spins")
+        );
+        assert_eq!(with["estimates"]["ke"], 1);
+        let mut without = json!({"verdict": "accepted"});
+        with_pot_step4(&mut without, &[&burst], &none, "the table's rungs");
+        assert_eq!(without["estimates"]["pot_step4_counts"]["value"], 15.0);
+        let mut short = json!({"verdict": "accepted"});
+        with_pot_step4(&mut short, &[&burst[..30]], &none, "a short burst");
+        assert_eq!(short, json!({"verdict": "accepted"}));
+        // a burst inside a pot hole reads nothing
+        let hole =
+            crate::screens::Holes::new(vec![(2000.0, 2100.0)], "a hole".into()).expect("hole");
+        let mut holed = json!({"verdict": "accepted"});
+        with_pot_step4(&mut holed, &[&burst], &hole, "a burst in a hole");
+        assert_eq!(holed, json!({"verdict": "accepted"}));
+    }
+
+    #[test]
+    fn an_estimate_says_its_sd_and_n_or_that_it_is_nominal() {
+        assert_eq!(
+            estimate(2.0, Scatter::of(0.5, 4), "V", "s"),
+            json!({"value": 2.0, "sd": 0.5, "n": 4, "lo": 1.5, "hi": 2.5, "unit": "V", "source": "s"})
+        );
+        assert_eq!(Scatter::of(f64::NAN, 3), Scatter::Once(3));
+        assert_eq!(Scatter::of(0.5, 1), Scatter::Once(1));
+        assert_eq!(
+            estimate(2.0, Scatter::Once(1), "V", "s"),
+            json!({"value": 2.0, "sd": null, "n": 1, "lo": null, "hi": null, "unit": "V", "source": "s"})
+        );
+        assert_eq!(
+            estimate(2.0, Scatter::Nominal, "V", "s")["n"],
+            serde_json::Value::Null
+        );
+    }
+}
+
+#[cfg(test)]
+mod units {
+    use super::*;
+
+    /// Each step's planned units, beside its constants: the counts its
+    /// progress is told over.
+    #[test]
+    fn each_step_plans_its_units() {
+        assert_eq!(rest::UNITS, 2);
+        assert_eq!(probe::units(probe::shots(5.0, 5.0).len()), 17);
+        assert_eq!(stops::UNITS, 6);
+        let plan = table::Schedule::PLAN;
+        assert_eq!((plan.passes(), plan.passes_max()), (9, 13));
+        assert_eq!(
+            (window::units(1), window::units(window::SETS_MAX)),
+            (24, 48)
+        );
+        assert_eq!(spins::units(), 15);
+        assert_eq!(cruise::UNITS, 4);
+        assert_eq!(verify::units(6, 8), 20);
+    }
 }

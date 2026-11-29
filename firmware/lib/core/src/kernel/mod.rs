@@ -6,8 +6,8 @@
 //! `phase`: CONTROL and the edges, fusion, trajectory and position, limits,
 //! velocity, vbus and detectors, slow, the shunt zero's sample and the
 //! publishes, the back-EMF close); SLOW every DECIM_SLOW periods inside
-//! the medium half in two stages a period apart (undervolt and the heats
-//! on the due tick; the winding estimate, its cutoff, the winding
+//! the medium half in two stages a period apart (the permit lease and the
+//! heats on the due tick; the winding estimate, its cutoff, the winding
 //! resistance and the shunt zero's aging on the next period's). The
 //! schedule itself is one table (`scheduler::table`); the loops and
 //! detectors the phases run live in `phases::loops`. The medium half
@@ -24,7 +24,7 @@ mod config;
 pub mod phases;
 mod scheduler;
 
-pub use config::{KernelConfig, SPAN_END, SPAN_START};
+pub use config::{KernelConfig, SPAN_END, SPAN_START, belt};
 #[cfg(not(feature = "experiment"))]
 pub use phases::loops::current::CurrentLoop;
 pub use phases::loops::limits::{IBand, LimitState};
@@ -34,8 +34,8 @@ pub use phases::loops::trajectory::TrajGen;
 #[cfg(not(feature = "experiment"))]
 pub use phases::loops::velocity::VelocityLoop;
 pub use scheduler::table::{
-    DECIM_MED, DECIM_SLOW, HEALTH_CLOSE_PHASE, HEALTH_CLOSE_TICKS, HEALTH_LOST_MAX, TICK_HZ,
-    health_close_at, health_close_lands, phase,
+    BURST_START, DECIM_MED, DECIM_SLOW, HEALTH_CLOSE_PHASE, HEALTH_CLOSE_TICKS, HEALTH_LOST_MAX,
+    LANE_HELD, TICK_HZ, burst_starts, health_close_at, health_close_lands, lane_holds, phase,
 };
 pub use scheduler::{Kernel, KernelTiming, ProbeTags};
 

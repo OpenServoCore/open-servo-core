@@ -5,6 +5,7 @@
 use std::fmt::{self, Write as _};
 
 use osc_protocol::tel::{self, Chunk, Chunks};
+use osc_servo_core::regions::ControlTable;
 use osc_servo_core::regions::telemetry::tick_flag;
 
 /// A table field a row may carry: its address and width.
@@ -15,33 +16,56 @@ pub struct Reg {
     pub width: u8,
 }
 
-const fn reg(name: &'static str, addr: u16, width: u8) -> Reg {
-    Reg { name, addr, width }
+/// The field `name` of the linked core's table; in a const a name it
+/// lacks fails the build.
+pub(crate) const fn reg(name: &str) -> Reg {
+    let want = name.as_bytes();
+    let fields = &ControlTable::FIELDS;
+    let mut i = 0;
+    while i < fields.len() {
+        let f = &fields[i];
+        let have = f.name.as_bytes();
+        if have.len() == want.len() {
+            let mut k = 0;
+            while k < want.len() && have[k] == want[k] {
+                k += 1;
+            }
+            if k == want.len() {
+                return Reg {
+                    name: f.name,
+                    addr: f.addr,
+                    width: f.width as u8,
+                };
+            }
+        }
+        i += 1;
+    }
+    panic!("no control-table field of that name");
 }
 
-/// The TELEMETRY fields a row decodes, mirrored from the servo's table;
-/// `the_fields_are_the_descriptors` holds them to the exported layout.
+/// The TELEMETRY fields a row decodes.
 pub mod telemetry {
     use super::{Reg, reg};
 
-    pub const POS: Reg = reg("pos", 0x238, 2);
-    /// The chip's 1.2 V reference against VDD.
-    pub const VREF_RAW: Reg = reg("vref_raw", 0x23a, 2);
-    pub const VBUS_RAW: Reg = reg("vbus_raw", 0x23c, 2);
-    pub const NTC_RAW: Reg = reg("ntc_raw", 0x23e, 2);
-    pub const CURRENT_RAW: Reg = reg("current_raw", 0x240, 2);
-    pub const VMOTOR_A: Reg = reg("vmotor_a", 0x242, 2);
-    pub const VMOTOR_B: Reg = reg("vmotor_b", 0x244, 2);
+    pub const POS: Reg = reg("pos");
+    /// The chip's 1.2 V reference against VDD, read once at boot into the
+    /// refs block: no tick row carries it. 0 = no reading.
+    pub const VREF_RAW: Reg = reg("vref_raw");
+    pub const VBUS_RAW: Reg = reg("vbus_raw");
+    pub const NTC_RAW: Reg = reg("ntc_raw");
+    pub const CURRENT_RAW: Reg = reg("current_raw");
+    pub const VMOTOR_A: Reg = reg("vmotor_a");
+    pub const VMOTOR_B: Reg = reg("vmotor_b");
     /// Signed PWM compare counts; full scale is CALIB `pwm_period_ticks`.
-    pub const DUTY_TICKS: Reg = reg("duty_ticks", 0x246, 2);
-    pub const CURRENT_TROUGH: Reg = reg("current_trough", 0x248, 2);
-    pub const I_TICK_COUNTS: Reg = reg("i_tick_counts", 0x24a, 2);
-    pub const VDIFF_COUNTS: Reg = reg("vdiff_counts", 0x24c, 2);
-    pub const TICK_FLAGS: Reg = reg("tick_flags", 0x252, 2);
-    pub const THETA_HAT_Q16: Reg = reg("theta_hat_q16", 0x258, 4);
-    pub const OMEGA_HAT_CPS: Reg = reg("omega_hat_cps", 0x25c, 4);
+    pub const DUTY_TICKS: Reg = reg("duty_ticks");
+    pub const CURRENT_TROUGH: Reg = reg("current_trough");
+    pub const I_TICK_COUNTS: Reg = reg("i_tick_counts");
+    pub const VDIFF_COUNTS: Reg = reg("vdiff_counts");
+    pub const TICK_FLAGS: Reg = reg("tick_flags");
+    pub const THETA_HAT_Q16: Reg = reg("theta_hat_q16");
+    pub const OMEGA_HAT_Q16: Reg = reg("omega_hat_q16");
     /// Published at the medium step: a row carries it up to a tick old.
-    pub const VBUS_COUNTS: Reg = reg("vbus_counts", 0x266, 2);
+    pub const VBUS_COUNTS: Reg = reg("vbus_counts");
 
     pub const ALL: [Reg; 15] = [
         POS,
@@ -57,7 +81,7 @@ pub mod telemetry {
         VDIFF_COUNTS,
         TICK_FLAGS,
         THETA_HAT_Q16,
-        OMEGA_HAT_CPS,
+        OMEGA_HAT_Q16,
         VBUS_COUNTS,
     ];
 }
@@ -75,12 +99,12 @@ pub enum Layout {
     /// pos, current_raw, vmotor_a, vmotor_b, duty_ticks, current_trough:
     /// the open-loop steps, the notebooks' row.
     Raw,
-    /// pos, vref_raw, vbus_raw, ntc_raw, current_raw, vmotor_a: the rest.
+    /// pos, vbus_raw, ntc_raw, current_raw, vmotor_a, vmotor_b: the rest.
     Rest,
     /// pos, duty_ticks, current_trough, i_tick_counts, vdiff_counts: the
     /// holds.
     Reading,
-    /// theta_hat_q16, omega_hat_cps, i_tick_counts, vdiff_counts: the
+    /// theta_hat_q16, omega_hat_q16, i_tick_counts, vdiff_counts: the
     /// closed-loop steps.
     Loop,
 }
@@ -92,12 +116,15 @@ impl Layout {
                 span(t::POS, t::POS),
                 span(t::CURRENT_RAW, t::CURRENT_TROUGH),
             ),
-            Layout::Rest => Chunks::one(t::POS.addr, 12),
+            Layout::Rest => {
+                let c = span(t::POS, t::VMOTOR_B);
+                Chunks::one(c.addr, c.len)
+            }
             Layout::Reading => {
                 Chunks::two(span(t::POS, t::POS), span(t::DUTY_TICKS, t::VDIFF_COUNTS))
             }
             Layout::Loop => Chunks::two(
-                span(t::THETA_HAT_Q16, t::OMEGA_HAT_CPS),
+                span(t::THETA_HAT_Q16, t::OMEGA_HAT_Q16),
                 span(t::I_TICK_COUNTS, t::VDIFF_COUNTS),
             ),
         }
@@ -115,13 +142,13 @@ impl Layout {
     /// The fields a row carries past the CSV's fixed columns.
     const fn extra(self) -> &'static [Reg] {
         match self {
-            Layout::Loop => &[t::THETA_HAT_Q16, t::OMEGA_HAT_CPS],
+            Layout::Loop => &[t::THETA_HAT_Q16, t::OMEGA_HAT_Q16],
             _ => &[],
         }
     }
 }
 
-/// A row's chunks as `addr+len` joined by `,`: `0x238+2,0x246+8`.
+/// A row's chunks as `addr+len`, the address in hex, joined by `,`.
 pub fn chunks_text(chunks: &Chunks) -> String {
     let parts: Vec<String> = chunks
         .0
@@ -195,7 +222,7 @@ pub struct TelFrame {
     pub ntc_raw: Option<u16>,
     pub vref_raw: Option<u16>,
     pub theta_hat_q16: Option<i32>,
-    pub omega_hat_cps: Option<i32>,
+    pub omega_hat_q16: Option<i32>,
     pub row: RowBytes,
 }
 
@@ -266,7 +293,7 @@ pub fn decode_row(chunks: &Chunks, i_window_min_ticks: u16, row: &[u8], tick: u6
         ntc_raw: take(t::NTC_RAW),
         vref_raw: take(t::VREF_RAW),
         theta_hat_q16: word(t::THETA_HAT_Q16),
-        omega_hat_cps: word(t::OMEGA_HAT_CPS),
+        omega_hat_q16: word(t::OMEGA_HAT_Q16),
         row: RowBytes::new(row),
     }
 }
@@ -329,7 +356,7 @@ pub fn csv_rows(out: &mut String, layout: Layout, seg: u32, cmd_duty_q15: i16, r
             out.push(',');
             let v = match r.addr {
                 a if a == t::THETA_HAT_Q16.addr => f.theta_hat_q16,
-                _ => f.omega_hat_cps,
+                _ => f.omega_hat_q16,
             };
             if let Some(v) = v {
                 let _ = write!(out, "{v}");
@@ -351,28 +378,11 @@ pub fn csv(layout: Layout, seg: u32, cmd_duty_q15: i16, rows: &[TelFrame]) -> St
 mod tests {
     use super::*;
 
-    fn descriptor() -> serde_json::Value {
-        let p = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../descriptors/osc-servo/0.1.json"
-        );
-        serde_json::from_str(&std::fs::read_to_string(p).expect("descriptor")).expect("json")
-    }
-
     #[test]
-    fn the_fields_are_the_descriptors() {
-        let d = descriptor();
-        for r in t::ALL {
-            let f = d["fields"]
-                .as_array()
-                .and_then(|a| a.iter().find(|f| f["name"] == r.name))
-                .unwrap_or_else(|| panic!("{} missing", r.name));
-            assert_eq!(
-                (f["addr"].as_u64(), f["width"].as_u64()),
-                (Some(r.addr as u64), Some(r.width as u64)),
-                "{}",
-                r.name
-            );
+    fn reg_finds_every_field_by_its_name() {
+        for f in ControlTable::FIELDS {
+            let r = reg(f.name);
+            assert_eq!((r.name, r.addr, r.width as u16), (f.name, f.addr, f.width));
         }
     }
 
@@ -388,13 +398,14 @@ mod tests {
                 chunks_text(&l.chunks())
             })
             .collect();
+        let at = |r: Reg, len: u16| format!("{:#x}+{len}", r.addr);
         assert_eq!(
             text,
             [
-                "0x238+2,0x240+10",
-                "0x238+12",
-                "0x238+2,0x246+8",
-                "0x258+8,0x24a+4"
+                format!("{},{}", at(t::POS, 2), at(t::CURRENT_RAW, 10)),
+                at(t::POS, 12),
+                format!("{},{}", at(t::POS, 2), at(t::DUTY_TICKS, 8)),
+                format!("{},{}", at(t::THETA_HAT_Q16, 8), at(t::I_TICK_COUNTS, 4)),
             ]
         );
         let names = |l: Layout| {
@@ -407,12 +418,19 @@ mod tests {
             names(Layout::Rest),
             [
                 "pos",
-                "vref_raw",
                 "vbus_raw",
                 "ntc_raw",
                 "current_raw",
-                "vmotor_a"
+                "vmotor_a",
+                "vmotor_b"
             ]
+        );
+        let row: Vec<u8> = (1..=6u16).flat_map(|v| (100 * v).to_le_bytes()).collect();
+        let f = decode_row(&Layout::Rest.chunks(), 0, &row, 0);
+        assert_eq!(
+            csv(Layout::Rest, 0, 0, &[f]).lines().nth(1),
+            Some("0,0,0,0,0,100,,,,,,400,500,600,200,300,,"),
+            "a rest row fills vmotor_b and leaves vref_raw empty"
         );
         assert_eq!(
             names(Layout::Raw),
@@ -441,7 +459,7 @@ mod tests {
                 "i_tick_counts",
                 "vdiff_counts",
                 "theta_hat_q16",
-                "omega_hat_cps"
+                "omega_hat_q16"
             ]
         );
     }
@@ -466,13 +484,13 @@ mod tests {
         row.extend(40i16.to_le_bytes());
         let f = decode_row(&chunks, 64, &row, 9);
         assert_eq!(
-            (f.theta_hat_q16, f.omega_hat_cps, f.current, f.vdiff),
+            (f.theta_hat_q16, f.omega_hat_q16, f.current, f.vdiff),
             (Some(-(5 << 16)), Some(742), Some(-3), Some(40))
         );
         assert_eq!(
             csv(Layout::Loop, 2, 0, &[f]),
             format!(
-                "{CSV_HEADER},theta_hat_q16,omega_hat_cps\n2,0,0,9,0,,-3,,,40,,,,,,,,,-327680,742\n"
+                "{CSV_HEADER},theta_hat_q16,omega_hat_q16\n2,0,0,9,0,,-3,,,40,,,,,,,,,-327680,742\n"
             )
         );
     }

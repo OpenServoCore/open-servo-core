@@ -1,16 +1,19 @@
 //! The stops step's seated read on recorded bursts: the record's seated
 //! set, the reverse groups at the low stop of bench capture B, through the
-//! period-pair fit on stage 1's scales and the board's edge lags; and a
-//! stops step's own bursts whose high stop read bridged, replayed through
-//! the bridged rule and the step's judge.
+//! period-pair fit on stage 1's sense scales and the board's edge lags,
+//! window scale and terminal offset; a stage 3 stop burst as the
+//! identification notebook reads it; and a stops step's own bursts whose
+//! high stop read bridged, replayed through the bridged rule and the
+//! step's judge.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 
 use common::path;
+use osc_measure::Board;
 use osc_measure::capture::burst;
-use osc_measure::fit::rise::{Lags, Scales};
+use osc_measure::fit::rise::{self, Lags, Scales};
 use osc_measure::fit::seated::{self, SeatedRead, Shot};
 use osc_measure::steps::Verdict;
 use osc_measure::steps::polarity::Stop;
@@ -24,9 +27,24 @@ const SEATS: [&str; 3] = ["seat-1", "seat-2", "seat-3"];
 const GROUPS: [(&str, usize); 3] = [("g3-rev-40", 1), ("g4-rev-25", 0), ("g5-rev-25-rested", 0)];
 const R_RECORD_OHM: f64 = 4.2174;
 
+/// The stage 3 identification notebook's stop seat, burst 1 of its 40 %
+/// forward group, as its pass reads it (stages/3-servo/identification
+/// cell 43, printed to the milliohm).
+const STOP_40_R_OHM: f64 = 4.341;
+
+fn board() -> Board {
+    common::board()
+}
+
+fn sources() -> Value {
+    serde_json::from_str(&common::text("testdata/bursts/sources.json")).expect("sources")
+}
+
+/// The scales the step reads its bursts through, on stage 1's measured
+/// sense scales in place of the nominal ones the servo reports, and stage
+/// 1's own floats for the board's terms: the parity fixture.
 fn stage1() -> Scales {
-    let s: Value =
-        serde_json::from_str(&common::text("testdata/bursts/sources.json")).expect("sources");
+    let s = sources();
     let v = |k: &str| s["scales"][k]["value"].as_f64().expect(k);
     let lag = |k: &str| s["scales"]["lags"][k]["value"].as_f64().expect(k);
     Scales {
@@ -41,6 +59,184 @@ fn stage1() -> Scales {
             settle: lag("settle"),
         },
     }
+}
+
+/// [`stage1`] with the board's terms as the servo publishes them.
+fn published() -> Scales {
+    let s = stage1();
+    stops::seated_scales(&board(), s.counts_per_a, s.terminal_counts_per_v)
+        .expect("the board reads a seated burst")
+}
+
+/// R of one burst through `s`, the edge term left out as the seated read
+/// leaves it.
+fn r_of(cap: &burst::Capture, s: &Scales) -> f64 {
+    let t = rise::periods(cap, seated::wiring_sign(cap), s, 0.0).expect("periods");
+    rise::fit(&t, rise::pwm_period_s(cap.meta.pwm_arr), s.window_scale)
+        .expect("fits")
+        .r_ohm
+}
+
+/// The same scales without the two board terms.
+fn bare(s: &Scales) -> Scales {
+    Scales {
+        terminal_offset_counts: 0.0,
+        window_scale: 1.0,
+        ..*s
+    }
+}
+
+/// Each characterization word the servo publishes decodes within half its
+/// LSB of stage 1's value: the window scale a Q15 word, the terminal
+/// offset and the lags Q4; a board publishing none refuses the seated read.
+#[test]
+fn the_published_characterization_rounds_stage_1s_values() {
+    let (s, p) = (stage1(), published());
+    let within = |what: &str, got: f64, want: f64, lsb: f64| {
+        assert!(
+            (got - want).abs() <= lsb / 2.0,
+            "{what}: {got} against stage 1's {want}"
+        );
+        println!("{what}: {want} -> {got} ({:+.2e})", got - want);
+    };
+    within(
+        "window_scale",
+        p.window_scale,
+        s.window_scale,
+        1.0 / 32768.0,
+    );
+    within(
+        "terminal_offset_counts",
+        p.terminal_offset_counts,
+        s.terminal_offset_counts,
+        1.0 / 16.0,
+    );
+    for (what, got, want) in [
+        ("on", p.lags.on, s.lags.on),
+        ("tap_on", p.lags.tap_on, s.lags.tap_on),
+        ("off", p.lags.off, s.lags.off),
+        ("settle", p.lags.settle, s.lags.settle),
+    ] {
+        within(what, got, want, 1.0 / 16.0);
+    }
+    assert_eq!(
+        Scales {
+            window_scale: s.window_scale,
+            terminal_offset_counts: s.terminal_offset_counts,
+            ..p
+        },
+        s,
+        "the sense scales are the ones given"
+    );
+    let mut w = common::board_record().registers;
+    w.window_scale_q15 = 0;
+    let bare = Board::decode(&w).expect("a board without stage 1 decodes");
+    let e = stops::seated_scales(&bare, 1135.0, 248.0).expect_err("refused");
+    assert!(e.0.contains("window_scale_q15 reads 0"), "{}", e.0);
+}
+
+/// The recorded seated bursts refit through the published words: R moves
+/// under 1e-4 of the stage 1 floats' R.
+#[test]
+fn the_seated_bursts_refit_through_the_published_words() {
+    let name = "stop-g2-fwd-40-burst-1.csv";
+    let cap = burst::from_csv(&common::text(&format!("testdata/bursts/{name}"))).expect(name);
+    let (r, was) = (r_of(&cap, &published()), r_of(&cap, &stage1()));
+    println!("{name}: R {was:.6} -> {r:.6} ohm ({:+.2e})", r / was - 1.0);
+    assert!((r / was - 1.0).abs() < 1e-4, "R {r:.6} against {was:.6}");
+    let all = shots(&path("testdata/seated"));
+    let pool = |s: &Scales| seated::read(&all, s).r(|_| true).expect("a pool").median;
+    let (r, was) = (pool(&published()), pool(&stage1()));
+    println!(
+        "the seated pool: R {was:.6} -> {r:.6} ohm ({:+.2e})",
+        r / was - 1.0
+    );
+    assert!((r / was - 1.0).abs() < 1e-4, "R {r:.6} against {was:.6}");
+}
+
+#[test]
+fn a_stage_3_stop_burst_reads_the_identification_notebooks_r() {
+    let name = "stop-g2-fwd-40-burst-1.csv";
+    let cap = burst::from_csv(&common::text(&format!("testdata/bursts/{name}"))).expect(name);
+    let s = stage1();
+    let (r, was) = (r_of(&cap, &s), r_of(&cap, &bare(&s)));
+    println!(
+        "{name}: R {r:.5} ohm (notebook {STOP_40_R_OHM}), {was:.5} without the board terms ({:+.2}%)",
+        100.0 * (r / was - 1.0)
+    );
+    assert!((r - STOP_40_R_OHM).abs() < 5e-4, "R {r:.5}");
+}
+
+/// Opt-in, OSC_NOTEBOOKS names a notebooks checkout: the identification
+/// notebook's seated pass, its stop seat's groups and bursts as its result
+/// names them, reads its burst R through the step's scales.
+#[test]
+fn the_identification_pass_reads_the_notebooks_burst_r() {
+    let Some(nb) = std::env::var_os("OSC_NOTEBOOKS") else {
+        println!("OSC_NOTEBOOKS unset: skipped");
+        return;
+    };
+    let nb = PathBuf::from(nb);
+    let res: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            nb.join("stages/3-servo/identification/results/mg90-d__dev-v006-2A-D.json"),
+        )
+        .expect("the identification result"),
+    )
+    .expect("json");
+    let want = res["r_burst_ohm"]["value"].as_f64().expect("r_burst_ohm");
+    let pass = &res["pass_bursts"];
+    let ks: Vec<usize> = pass["bursts"]
+        .as_array()
+        .expect("bursts")
+        .iter()
+        .map(|k| k.as_u64().expect("k") as usize)
+        .collect();
+    let dir = nb.join("telemetry/mg90-d__dev-v006-2A-D/inductance/stop-6");
+    let groups = pass["groups"].as_array().expect("groups");
+    let mut shots = Vec::new();
+    for (g, name) in groups.iter().enumerate() {
+        let name = name.as_str().expect("group");
+        for k in 0..=*ks.iter().max().expect("a burst") {
+            let p = dir.join(name).join(format!("burst-{k}.csv"));
+            let text =
+                std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            shots.push(Shot {
+                group: g,
+                stop: 0,
+                level: name.ends_with("-40") as usize,
+                ntc_c: 25.0,
+                cap: burst::from_csv(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
+            });
+        }
+    }
+    let s = stage1();
+    let mean = |s: &Scales| {
+        let r = seated::read(&shots, s);
+        let x: Vec<f64> = r
+            .bursts
+            .iter()
+            .filter(|b| ks.contains(&b.k))
+            .map(|b| b.fit.as_ref().expect("a fit").r_ohm)
+            .collect();
+        assert_eq!(x.len(), groups.len() * ks.len());
+        x.iter().sum::<f64>() / x.len() as f64
+    };
+    let (r, was) = (mean(&s), mean(&bare(&s)));
+    println!(
+        "the pass: R {r:.4} ohm (notebook {want:.4}), {was:.4} without the board terms ({:+.2}%)",
+        100.0 * (r / was - 1.0)
+    );
+    assert!((r - want).abs() < 5e-5, "R {r:.6} against {want:.6}");
+    let on_words = mean(&published());
+    println!(
+        "through the published words: R {on_words:.6} ohm ({:+.2e} of the notebook's)",
+        on_words / want - 1.0
+    );
+    assert!(
+        (on_words / want - 1.0).abs() < 1e-4,
+        "R {on_words:.6} against {want:.6}"
+    );
 }
 
 /// Every burst of the seated set under `root`, a group a folder.
@@ -225,10 +421,9 @@ fn verdict(checks: &[osc_measure::steps::Check], name: &str) -> (Verdict, String
     (c.verdict, c.value.clone())
 }
 
-/// The run refused by the two stops' R: its bursts replay to the R the
-/// step printed, the bridged rule sets aside the five 40 % bursts at the
-/// high stop that read 2.90 to 3.52 ohm and nothing at the low stop, and
-/// the judge then accepts.
+/// The run the two stops' R once refused: its bursts replay to the R the
+/// step printed, and the bridged rule sets aside the five 40 % bursts at
+/// the high stop that read 2.90 to 3.52 ohm and nothing at the low stop.
 #[test]
 fn the_bridged_rule_replays_a_run_refused_by_the_stops_r() {
     let root = path("testdata/seated/bridged-high");
@@ -256,10 +451,9 @@ fn the_bridged_rule_replays_a_run_refused_by_the_stops_r() {
     }
     let was = rs(&r);
     let judged = stops::judge_r(&r, &seats);
-    assert_eq!(
-        verdict(&judged, "the two stops read the same R").0,
-        Verdict::Fail,
-        "the step's refusal"
+    assert!(
+        judged.iter().all(|c| c.verdict != Verdict::Fail),
+        "the stops' R apart is reported: {judged:?}"
     );
     r.set_aside_bridged();
     let now = rs(&r);
@@ -308,13 +502,9 @@ fn the_bridged_rule_replays_a_run_refused_by_the_stops_r() {
         judged.iter().all(|c| c.verdict != Verdict::Fail),
         "{judged:?}"
     );
-    assert_eq!(
-        verdict(&judged, "the two stops read the same R").0,
-        Verdict::Pass
-    );
-    let (v, said) = verdict(&judged, "few bursts read a bridged brush");
-    assert!(said.starts_with("5 of 22"), "{said}");
-    assert_eq!(v, Verdict::Pass, "5 of 22 is under a quarter: {said}");
+    let (v, said) = verdict(&judged, "kept bursts in the fit");
+    assert!(said.contains("5 more set aside as bridged"), "{said}");
+    assert_eq!(v, Verdict::NotJudged, "{said}");
 }
 
 /// The same rule on a clean stops run of the bench servo, its own

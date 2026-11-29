@@ -49,7 +49,7 @@ pub const WINDOW_G: f64 = 3.81e-3 * CURRENT_COUNTS_PER_A / TERMINAL_COUNTS_PER_V
 /// shaft motion, not the pot.
 pub const POT_RESIDUAL: &[(f64, f64)] = &[(0.64, 21.0), (1.29, 47.0), (0.64, 86.0), (0.95, 191.0)];
 
-/// Set of record stamped 0xec1d, every field it stores, its resistance as
+/// Set of record, every field it stores, its resistance as
 /// the winding at 25.00 C, the field's meaning. The window conductance is
 /// the whole-pulse fit with the sample's lateness in it, 3.93 mS; the
 /// friction line is the one refit under it over the 18 legs and the steady
@@ -78,15 +78,14 @@ pub fn set_of_record(t: &mut ControlTable) {
     c.limits.drive_polarity = true;
     c.limits.stall_time_ticks = 10000;
     c.limits.stall_omega_max_cps = 500;
-    c.limits.i_cont_counts = 284;
+    c.limits.yield_current_counts = 284;
     c.limits.stall_release_counts = 102;
-    c.limits.stall_tau_trip_counts = 65535;
+    c.limits.collision_trip_counts = 65535;
     c.limits.oc_trip_counts = 2497;
     c.limits.oc_trip_ticks = 8;
     c.limits.openloop_zero_brake = false;
-    c.limits.thermal_tau_s = 2;
+    c.thermal.thermal_tau_s = 2;
     c.thermal.cutoff_cc = 9000;
-    c.thermal.v_undervolt_counts = 922;
     c.thermal.thermal_tau2_s = 129;
     c.fault_cfg.pos_error_time_ticks = 2000;
     c.fault_cfg.pos_error_counts = 199;
@@ -98,11 +97,11 @@ pub fn set_of_record(t: &mut ControlTable) {
     c.fusion.l3_q88 = 84;
     let cal = &mut t.calib;
     cal.motor.r_q12 = 3725;
-    cal.motor.recip_ke_q = 13315;
+    cal.motor.recip_ke_q610 = 13315;
     cal.motor.b_i_q313 = 2434;
     cal.motor.fric_fc_counts = 43;
     cal.motor.fric_fv_q016 = 947;
-    cal.motor.ke_vpc_q = 315;
+    cal.motor.ke_vpc_q412 = 315;
     cal.motor.r_brush_q12 = 1093;
     cal.motor.brush_cps = 2540;
     cal.motor.g_window_q016 = 1178;
@@ -112,14 +111,14 @@ pub fn set_of_record(t: &mut ControlTable) {
     cal.thermal.ntc_t_ref_cc = 2430;
     cal.thermal.ntc_k1_q88 = 474;
     cal.thermal.ntc_k2_q24 = 19934;
-    cal.motor_ext.ke_uvs_per_rad = 1159;
-    cal.motor_ext.fric_breakaway_counts = 0;
+    cal.motor.ke_uvs_per_rad = 1159;
+    cal.motor.fric_breakaway_counts = 0;
     cal.pot.raw_min = 82;
     cal.pot.raw_max = 3792;
     cal.kinematics.angle_min_cdeg = 0;
     cal.kinematics.angle_max_cdeg = 18433;
     cal.kinematics.gear_ratio_centi = 30805;
-    cal.sense.vdd_mv = 3300;
+    cal.supply.vdd_mv = 3300;
     cal.gear.gear_class = 2;
 }
 
@@ -143,7 +142,7 @@ pub fn motor() -> Motor {
     Motor {
         vbus: VBUS as f64,
         r,
-        ke: m.ke_vpc_q as f64 / 4096.0,
+        ke: m.ke_vpc_q412 as f64 / 4096.0,
         b: m.b_i_q313 as f64 / 8192.0 / DECIM_MED as f64,
         fc: DRAG_FC,
         fv: DRAG_FV,
@@ -191,8 +190,8 @@ pub fn rig(cfg: impl FnOnce(&mut ControlTable)) -> Shared {
     seed(&sh);
     sh.table.with_mut(|t| {
         set_of_record(t);
-        t.calib.sense.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
-        t.calib.sense.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
+        t.calib.timing.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
+        t.calib.timing.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
     });
     sh.table.with_mut(cfg);
     lut_live(&sh, &[0; POINTS]);

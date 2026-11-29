@@ -8,7 +8,7 @@ use std::io::Write as _;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use osc_client::descriptor::Descriptor;
+use osc_client::descriptor::{Descriptor, Kind};
 use serde_json::{Map, Value, json};
 
 use super::burst::{self, Capture};
@@ -17,30 +17,69 @@ use super::tel::{Burst, Line};
 use crate::sink::{Sink, SinkError};
 use crate::state::State;
 
-/// The sense block a capture's counts convert through, read off the servo.
-pub const SENSE: [&str; 14] = [
-    "shunt_r_mohm",
-    "gain_milli",
-    "vmotor_div_top",
-    "vmotor_div_bot",
-    "vdd_mv",
-    "vbus_div_top_ohm",
-    "vbus_div_bot_ohm",
-    "ntc_pullup_ohm",
-    "ntc_r25_ohm",
-    "ntc_beta",
-    "vmotor_bias_nom_counts",
-    "rail_drop_mv",
-    "vmotor_bias_top_ohm",
-    "vmotor_bias_bot_ohm",
+/// The sense block a capture's counts convert through, read off the servo,
+/// as (field, meta key). The keys are the capture format's and keep the
+/// fields' earlier names (`gain_milli`, `vmotor_div_top`, `vmotor_div_bot`):
+/// every recorded meta and oscnb's `check_meta` read them.
+pub const SENSE: [(&str, &str); 14] = [
+    ("shunt_r_mohm", "shunt_r_mohm"),
+    ("shunt_gain_milli", "gain_milli"),
+    ("vmotor_div_top_ohm", "vmotor_div_top"),
+    ("vmotor_div_bot_ohm", "vmotor_div_bot"),
+    ("vdd_mv", "vdd_mv"),
+    ("vbus_div_top_ohm", "vbus_div_top_ohm"),
+    ("vbus_div_bot_ohm", "vbus_div_bot_ohm"),
+    ("ntc_pullup_ohm", "ntc_pullup_ohm"),
+    ("ntc_r25_ohm", "ntc_r25_ohm"),
+    ("ntc_beta", "ntc_beta"),
+    ("vmotor_bias_nom_counts", "vmotor_bias_nom_counts"),
+    ("rail_drop_mv", "rail_drop_mv"),
+    ("vmotor_bias_top_ohm", "vmotor_bias_top_ohm"),
+    ("vmotor_bias_bot_ohm", "vmotor_bias_bot_ohm"),
+];
+
+/// The board facts block (protocol sec 5.5), so a capture names the image
+/// constants and the characterization its board published.
+pub const BOARD: [&str; 15] = [
+    "ntc_site",
+    "bridge_min_ticks",
+    "i_settle_start_ticks",
+    "i_settle_q15",
+    "oc_trip_ma",
+    "oc_trip_us",
+    "rail_source_mohm",
+    "window_scale_q15",
+    "terminal_offset_q4",
+    "brake_loop_mohm",
+    "crest_sample_ticks",
+    "shunt_on_lag_q4",
+    "tap_on_lag_q4",
+    "off_lag_q4",
+    "shunt_settle_q4",
 ];
 
 /// What every capture's meta opens with, as osc-lab's does: the servo, its
-/// tick rate, the PWM period its duty counts are of, the plant it ran and
-/// its sense constants; and the image.
+/// tick rate, the PWM period its duty counts are of, the plant it ran, its
+/// sense constants and its board facts; and the image.
 pub fn servo(state: &State, d: &Descriptor, line: &Line) -> Map<String, Value> {
     let num = |name: &str| d.field(name).map_or(Value::Null, |f| state.text(f));
-    let sense: Map<String, Value> = SENSE.iter().map(|n| (n.to_string(), num(n))).collect();
+    let sense: Map<String, Value> = SENSE.iter().map(|(f, k)| (k.to_string(), num(f))).collect();
+    let board: Map<String, Value> = BOARD
+        .iter()
+        .map(|n| {
+            let v = match d.field(n) {
+                Some(f) if f.kind == Kind::Bytes => state.bytes(f).map_or(Value::Null, |b| {
+                    b.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|w| u16::from_le_bytes(*w))
+                        .collect()
+                }),
+                _ => num(n),
+            };
+            (n.to_string(), v)
+        })
+        .collect();
     let mut m = Map::new();
     m.insert("model".into(), num("model_number"));
     m.insert("fw".into(), num("firmware_version"));
@@ -53,11 +92,13 @@ pub fn servo(state: &State, d: &Descriptor, line: &Line) -> Map<String, Value> {
         "plant".into(),
         json!({
             "lut_state": state.table_state(),
-            "stamp": state.stamp_said(),
-            "data_state": state.data_said(),
+            "servo": state.hash(d),
+            "settings": state.settings_said(),
+            "refused_modes": state.refused_said(),
         }),
     );
     m.insert("sense".into(), Value::Object(sense));
+    m.insert("board".into(), Value::Object(board));
     m
 }
 

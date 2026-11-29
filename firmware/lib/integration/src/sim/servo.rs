@@ -8,17 +8,13 @@ use std::rc::Rc;
 use osc_servo_core::TelStream;
 use osc_servo_core::TelemetryTick;
 use osc_servo_core::data_state::DataJob;
-use osc_servo_core::estimator::window::SettleGain;
 use osc_servo_core::pos_lut::POINTS;
-use osc_servo_core::regions::config::{
-    DEFAULT_RAIL_SOURCE_MOHM, DEFAULT_V_UNDERVOLT_MV, rail_fold_q8, vmotor_counts,
-};
 
 use super::support::TelSample;
 use osc_servo_core::traits::{Dispatch, Dispatched, Reply, Request, RequestCtx};
 use osc_servo_core::{
-    BaudRate, CalibSense, CalibSenseExt, ConfigDefaults, ControlTable, CurrentDefaults, Reboot,
-    RegionStorage, Session, Shared,
+    BaudRate, CalibSense, CalibSenseExt, ConfigDefaults, ControlTable, ProtectionDefaults,
+    ProtectionSeed, Reboot, RegionStorage, Session, Shared,
 };
 use osc_servo_drivers::bus::{LinkDiag, ServoBus};
 use osc_servo_drivers::tel::{TelChannel, TelLane};
@@ -30,50 +26,34 @@ use super::providers::{
 use super::store::RamStore;
 use crate::plant::TIMING;
 
-/// The osc-dev-v006 app's `Calibration`, copied: the board crate is a no_std
-/// binary nothing host-side links, so this is the one host mirror (the fake
-/// adapter and the class-default tests read it from here). Per-servo board
-/// facts override it through [`SimServo::set_sense`].
-pub const DEV_V006_SENSE: CalibSense = CalibSense {
-    shunt_r_mohm: 60,
-    gain_milli: 14884,
-    vmotor_div_top: 6400,
-    vmotor_div_bot: 1600,
-    vdd_mv: 3300,
-    tick_hz: 20000,
-    i_window_min_ticks: 64,
-    v_window_min_ticks: 93,
-};
+// Every board file's values, written by build.rs from the files the board
+// images are built from and held to the image's value rules: osc-dev-v006's
+// `DEV_V006_SENSE`, `_SENSE_EXT`, `_PROTECTION`, `_BEMF_MIN_TICKS`,
+// `_RAIL_FLOOR_MV`, `_I_SETTLE_GAIN`, `_NTC_SITE`, `_CHARACTERIZATION`,
+// `_BOARD` and `_DEFAULTS` (the one host mirror, which the fake adapter
+// and the class-default tests read from here), and
+// `BOARD_FILES`. Per-servo board facts override the sense chain through
+// [`SimServo::set_sense`].
+include!(concat!(env!("OUT_DIR"), "/board_files.rs"));
 
-pub const DEV_V006_SENSE_EXT: CalibSenseExt = CalibSenseExt {
-    vbus_div_top_ohm: 6400,
-    vbus_div_bot_ohm: 1600,
-    ntc_pullup_ohm: 10000,
-    ntc_r25_ohm: 10000,
-    ntc_beta: 3950,
-    vmotor_bias_nom_counts: 773,
-    rail_drop_mv: 250,
-    vmotor_bias_top_ohm: 430,
-    vmotor_bias_bot_ohm: 100,
-};
+/// A servo board file as the sim seeds it.
+#[derive(Copy, Clone)]
+pub struct BoardFile {
+    /// The board's directory under `firmware/boards`.
+    pub name: &'static str,
+    pub sense: CalibSense,
+    pub defaults: ConfigDefaults,
+    pub protection: ProtectionDefaults,
+}
 
-/// The same `Calibration`'s `bemf_window_min_ticks`, the floor the board
-/// hands the kernel through `KernelTiming` and not through CALIB.
-pub const DEV_V006_BEMF_MIN_TICKS: u16 = 160;
-
-/// The same `Calibration`'s `i_settle_gain`, the shunt amplifier's settle
-/// bands the board hands the kernel through `KernelTiming`.
-pub const DEV_V006_I_SETTLE_GAIN: SettleGain = SettleGain {
-    start_ticks: 40,
-    q15: &[
-        37138, 35303, 34342, 33918, 33643, 33470, 33374, 33259, 33213, 33156, 33103, 33052, 33020,
-        32982, 32938, 32900, 32868, 32841, 32824, 32806, 32785,
-    ],
-};
-
-/// Board travel the config defaults seed (the v006 pot's 12-bit span): what
-/// the soft limits fall back to when a wiped store boots.
-const PHYS_MAX_COUNTS: i32 = 4095;
+/// `DEV_V006_RAIL_FLOOR_MV` through the terminal divider, as the image's
+/// `Precomputed` hands it the kernel.
+pub const DEV_V006_RAIL_FLOOR_COUNTS: u16 = osc_servo_core::regions::config::vmotor_counts(
+    DEV_V006_RAIL_FLOOR_MV,
+    DEV_V006_SENSE.vmotor_div_top_ohm as u32,
+    DEV_V006_SENSE.vmotor_div_bot_ohm as u32,
+    DEV_V006_SENSE.vdd_mv,
+);
 
 pub struct SimServo {
     /// Leaked per bringup, as the TEL channel: the row copies read the
@@ -194,28 +174,9 @@ impl SimServo {
                 id: seed.id,
                 baud: seed.rate,
                 response_deadline_us: seed.response_deadline_us,
-                pos_max_phys_counts: PHYS_MAX_COUNTS,
-                ..Default::default()
+                ..DEV_V006_DEFAULTS
             },
-            &CurrentDefaults::from_sense(
-                seed.sense.shunt_r_mohm,
-                seed.sense.gain_milli,
-                seed.sense.vdd_mv,
-            ),
-            vmotor_counts(
-                DEFAULT_V_UNDERVOLT_MV,
-                seed.sense.vmotor_div_top as u32,
-                seed.sense.vmotor_div_bot as u32,
-                seed.sense.vdd_mv,
-            ),
-            rail_fold_q8(
-                DEFAULT_RAIL_SOURCE_MOHM,
-                seed.sense.shunt_r_mohm,
-                seed.sense.gain_milli,
-                seed.sense.vdd_mv,
-                seed.sense.vmotor_div_top as u32,
-                seed.sense.vmotor_div_bot as u32,
-            ),
+            &ProtectionSeed::from_sense(&DEV_V006_PROTECTION, &seed.sense),
         );
         if let Some(store) = seed.store {
             store.boot_load(shared);
@@ -227,6 +188,9 @@ impl SimServo {
         shared
             .table
             .seed_calib_sense(&seed.sense, &seed.sense_ext, TIMING.pwm_arr);
+        shared
+            .table
+            .seed_calib_board(&DEV_V006_BOARD, DEV_V006_NTC_SITE);
         // Default UID: the id repeated -- distinct per servo, predictable for
         // ENUM tests; override via `seed_uid` where prefix structure matters.
         // A reboot passes the live one back in: the UID is silicon (ESIG on
@@ -241,7 +205,7 @@ impl SimServo {
         if let Some(v) = seed.firmware_version {
             shared
                 .table
-                .with_mut(|t| t.config.common.firmware_version = v);
+                .with_mut(|t| t.identity.common.firmware_version = v);
         }
 
         // The table is the comms authority (registry `Drivers::install` does

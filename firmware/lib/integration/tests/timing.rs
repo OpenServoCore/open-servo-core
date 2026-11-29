@@ -13,7 +13,7 @@ use osc_protocol::wire::{Opcode, ResultCode};
 use osc_servo_core::BaudRate;
 use osc_servo_core::budget::Frame;
 use osc_servo_core::regions::PROFILE_BASE_ADDR;
-use osc_servo_core::regions::config::addr::common::MODEL_NUMBER;
+use osc_servo_core::regions::identity::addr::common::MODEL_NUMBER;
 use rstest::rstest;
 use rstest_reuse::apply;
 
@@ -190,7 +190,7 @@ fn skewed_servo_survives_long_frame(baud_idx: u8) {
     assert_eq!(inst.result(), Some(ResultCode::Ok), "long write applies");
     assert!(data.is_empty(), "write ack is empty");
 
-    let stored = sim.servo_table(0, |t| t.profile.slots.words);
+    let stored = sim.servo_table(0, |t| t.profile.slots.profile_words);
     assert_eq!(&stored[..], &words[..], "all 64 B landed under drift");
     assert_eq!(sim.servo_diag(0).framing_drop_count, 0);
 }

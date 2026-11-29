@@ -37,8 +37,8 @@ use serde_json::{Map, Value, json};
 
 use super::polarity::{self, Comp, Ladder, LadderCfg, OnServo, Outcome};
 use super::{
-    Check, Ended, Halt, Rig, Taken, Verdict, interrupted, keep_all, mode_value, read_u8, rest,
-    shunt, write,
+    Check, Ended, Halt, Rig, Scatter, Taken, Verdict, estimate, interrupted, keep_all, mode_value,
+    read_u8, rest, shunt, write,
 };
 use crate::Board;
 use crate::capture::burst::{self, CHANS_DIFF, Capture};
@@ -62,16 +62,14 @@ use crate::state::{self, State, field};
 
 pub const STEP: &str = "probe";
 pub const RESULT: &str = "results/probe.json";
-const METHOD: &str = "probe-rise-and-polarity";
-const REVISION: u32 = 1;
+pub const METHOD: &str = "probe-rise-and-polarity";
+pub const REVISION: u32 = 1;
 /// Part A's levels, shares of the stated voltage.
 pub const LEVELS: [f64; 2] = [0.20, 0.32];
 /// Bursts at each sign and level, one after another.
 pub const BURSTS_A_GROUP: usize = 4;
 /// A sign and level keeping fewer bursts reads no current to compare.
 pub const KEPT_MIN: usize = 2;
-/// This many bursts set aside warns that the planning R may read low.
-pub const ASIDE_WARN: usize = 3;
 /// The drive a burst applies: the half of its 960 samples after the step.
 pub const BURST_S: f64 = 0.000_52;
 /// Between bursts: the firmware wants 100 ms.
@@ -79,9 +77,6 @@ pub const GAP_S: f64 = 0.12;
 /// The acceptance floor of R, ohm: a blocked burst is priced at no less.
 pub const R_FLOOR_OHM: f64 = 0.5;
 pub const R_RANGE_OHM: (f64, f64) = (R_FLOOR_OHM, 50.0);
-/// L / R in PWM periods.
-pub const TAU_RANGE_PERIODS: (f64, f64) = (1.0, 20.0);
-pub const SIGNS_SHARE: f64 = 0.10;
 pub const TAPS_SHARE: f64 = 0.10;
 /// A sign whose current is under this share of the other's carries none.
 pub const DEAD_SHARE: f64 = 0.25;
@@ -113,6 +108,12 @@ pub struct Shot {
     /// Not the first burst after a sign change: the first reads L high,
     /// and the first of the run follows a sign no one knows.
     pub in_fit: bool,
+}
+
+/// The units the step tells: each of part A's `shots` bursts, then part B
+/// as one, its pulses not counted.
+pub fn units(shots: usize) -> u32 {
+    shots as u32 + 1
 }
 
 /// Part A's bursts at `stated_v` on `rail_v`, [`BURSTS_A_GROUP`] of each
@@ -402,19 +403,15 @@ pub fn judge(f: &AFacts, reads: &[Read]) -> PartA {
         ),
         pass(!bridge_fault),
     );
-    let worst = apart.iter().copied().fold(0.0, f64::max);
     check(
-        "both signs read the same current",
+        "the rotor held still for the bursts",
         if unheld.is_empty() {
-            said.join("; ")
+            format!("at least {KEPT_MIN} kept at each sign and level")
         } else {
-            format!("{}; {}", unheld.join("; "), said.join("; "))
+            unheld.join("; ")
         },
-        format!(
-            "the median of each sign's kept bursts within {:.0}%, at least {KEPT_MIN} kept a sign and level",
-            100.0 * SIGNS_SHARE
-        ),
-        pass(unheld.is_empty() && worst <= SIGNS_SHARE),
+        format!("at least {KEPT_MIN} kept a sign and level"),
+        pass(unheld.is_empty()),
     );
     let aside: Vec<String> = rs
         .iter()
@@ -424,32 +421,36 @@ pub fn judge(f: &AFacts, reads: &[Read]) -> PartA {
                 .map(|a| format!("burst {}: {}", r.shot.k, a.said()))
         })
         .collect();
+    let mut check = |name: &str, value: String| checks.push(Check::reported(name, value));
     check(
-        "few bursts set aside",
-        if aside.len() >= ASIDE_WARN {
-            format!(
-                "{} of {} set aside ({}): the rotor rests where a brush bridges two segments, and the planning R may read low; a low R prices the current high, the safe side",
-                aside.len(),
-                rs.len(),
-                aside.join("; ")
-            )
-        } else if aside.is_empty() {
+        "both signs read the same current",
+        format!(
+            "{}; the most apart {:.1}%",
+            said.join("; "),
+            100.0 * apart.iter().copied().fold(0.0, f64::max)
+        ),
+    );
+    check(
+        "bursts set aside",
+        if aside.is_empty() {
             format!("none of {} set aside", rs.len())
         } else {
             format!(
-                "{} of {} set aside ({})",
+                "{} of {} set aside ({}): a rotor resting where a brush bridges two segments reads the planning R low, and a low R prices the current high",
                 aside.len(),
                 rs.len(),
                 aside.join("; ")
             )
         },
-        format!("under {ASIDE_WARN}; a warning, never a refusal"),
-        if aside.len() >= ASIDE_WARN {
-            Verdict::Warn
-        } else {
-            Verdict::Pass
-        },
     );
+    let mut check = |name: &str, value: String, bound: String, verdict: Verdict| {
+        checks.push(Check {
+            name: name.into(),
+            value,
+            bound,
+            verdict,
+        })
+    };
     let taps: Vec<String> = rs
         .iter()
         .map(|r| {
@@ -510,17 +511,15 @@ pub fn judge(f: &AFacts, reads: &[Read]) -> PartA {
                 format!("{} to {} ohm", R_RANGE_OHM.0, R_RANGE_OHM.1),
                 pass((R_RANGE_OHM.0..=R_RANGE_OHM.1).contains(&p.r_ohm)),
             );
-            let periods = p.tau_s / period_s;
-            check(
-                "L / R is a motor's this board can read",
+            checks.push(Check::reported(
+                "L / R",
                 format!(
-                    "L {:.3} mH, L / R {:.1} us, {periods:.2} PWM periods",
+                    "L {:.3} mH, L / R {:.1} us, {:.2} PWM periods",
                     1e3 * p.l_h,
-                    1e6 * p.tau_s
+                    1e6 * p.tau_s,
+                    p.tau_s / period_s
                 ),
-                format!("{} to {} periods", TAU_RANGE_PERIODS.0, TAU_RANGE_PERIODS.1),
-                pass((TAU_RANGE_PERIODS.0..=TAU_RANGE_PERIODS.1).contains(&periods)),
-            );
+            ));
         }
         None => check(
             "R is a motor's this board can read",
@@ -529,9 +528,10 @@ pub fn judge(f: &AFacts, reads: &[Read]) -> PartA {
             Verdict::Fail,
         ),
     }
-    for c in checks.iter_mut().filter(|c| {
-        c.verdict == Verdict::Fail && (c.name.starts_with("R is") || c.name.starts_with("L / R"))
-    }) {
+    for c in checks
+        .iter_mut()
+        .filter(|c| c.verdict == Verdict::Fail && c.name.starts_with("R is"))
+    {
         c.bound.push_str(": not a motor this board can read");
     }
     PartA {
@@ -712,7 +712,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &ProbeInputs<'_>) -> Result<Be
         )));
     }
     let thermal = i.thermal.ok_or_else(|| {
-        Refused("no thermal values entered (--thermal): the heat of a blocked shaft cannot be priced, so nothing drives".into())
+        Refused("no heat model (the profile's thermal): the heat of a blocked shaft cannot be priced, so nothing drives".into())
     })?;
     let line = tel::line(rig.c, rig.id).await?;
     line.admit(Layout::Raw)?;
@@ -734,35 +734,30 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &ProbeInputs<'_>) -> Result<Be
     };
     if faults != 0 {
         return Err(Refused(format!(
-            "a fault is latched (fault_flags {faults:#04x}): `osc status` names it"
+            "a fault is latched (fault_flags {faults:#04x}): `osc-bus status` names it"
         )));
     }
     let b = i.board;
     if !(b.oc_trip_ma.is_finite() && b.oc_trip_ma > 0.0) {
-        return Err(Refused(format!(
-            "the board's description ({}) states no overcurrent trip: before R is measured a burst is priced blocked at the trip, so part A cannot be priced",
-            b.name
-        )));
+        return Err(Refused(
+            "the servo's board states no overcurrent trip (CALIB oc_trip_ma reads 0): before R is measured a burst is priced blocked at the trip, so part A cannot be priced".into(),
+        ));
     }
-    let edges = b.burst_edges.ok_or_else(|| {
-        Refused(format!(
-            "the board's description ({}) holds no bridge edge lags (burst_edges): a burst cannot be read",
-            b.name
-        ))
-    })?;
+    let edges = b
+        .stage_1("the bridge's edge lags are unknown, so a burst cannot be read")?
+        .burst_edges;
     let bridge_min_ticks = b.bridge_min_ticks.ok_or_else(|| {
-        Refused(format!(
-            "the board's description ({}) states no bridge_min_ticks: part B starts at the bridge's shortest pulse",
-            b.name
-        ))
+        Refused(
+            "the servo's board states no bridge_min_ticks (CALIB reads 0): part B starts at the bridge's shortest pulse".into(),
+        )
     })?;
     // check_user holds a speed row and the travel
     let speed = np
         .speed_row()
         .ok_or_else(|| Refused("the nameplate has no usable no_load".into()))?;
     let travel_deg = np
-        .travel_deg
-        .ok_or_else(|| Refused("the nameplate has no usable travel_deg".into()))?;
+        .rated_travel_deg
+        .ok_or_else(|| Refused("the nameplate has no usable rated_travel_deg".into()))?;
     let sense = rest::Sense::of(&state, rig.d)?;
     let servo = meta::servo(&state, rig.d, &line);
     let pos = rest::pos_now(rig.c, rig.id, rig.d).await?;
@@ -992,9 +987,7 @@ async fn body<P: Pipe>(
         ledger.keep(rig.c, rig.id, rig.d, name).await?;
     }
     write(rig, "current_limit_counts", &[0, 0]).await?;
-    let [lo, hi] = b.soft.clone();
-    write(rig, "pos_min_soft_counts", &lo).await?;
-    write(rig, "pos_max_soft_counts", &hi).await?;
+    write(rig, "pos_min_soft_counts", &b.soft.concat()).await?;
     write(rig, "mode", &[open_loop]).await?;
     write(rig, "goal_duty", &[0, 0]).await?;
     write(rig, "bus_deadman_ticks", &b.deadman_ticks.to_le_bytes()).await?;
@@ -1013,8 +1006,14 @@ async fn body<P: Pipe>(
         BURST_S,
         GAP_S
     ));
+    let of = units(b.shots.len());
     for s in b.shots.clone() {
         interrupted(rig.stop)?;
+        (rig.tell)(super::Unit {
+            at: s.k as u32 + 1,
+            of,
+            what: "burst",
+        });
         let r = shot(rig, b, &s).await?;
         found.reads.push(r);
         rig.c.pause(Duration::from_secs_f64(GAP_S)).await;
@@ -1087,7 +1086,7 @@ async fn body<P: Pipe>(
         )));
     }
     lines.push(format!(
-        "part B: pulses of {} s with {} s of coast from {:.3} V up {:.3} V a level to the ceiling, +duty then -duty, the first pair that moves repeated; moving is {:.0} counts (the larger of {} and {} x the rest sd {:.2}); travel priced at {:.0} counts/s at {} V (the nameplate's {:.0} deg/s, {:.2} counts/deg: the converter's {ADC_COUNTS} counts over the nameplate's {:.1} deg travel); back-EMF read over the coast's first {} rows, at least the larger of {} counts and {} x the largest a level-0 pulse that left the pot still shows; a wedged train gets one press each way at {:.2}% duty ({:.3} V, the speed voltage or the servo's duty_max_q15) for at most {} s; every drive under a dead-man of {} ticks ({} s), priced into its time",
+        "part B: pulses of {} s with {} s of coast from {:.3} V up {:.3} V a level to the ceiling, +duty then -duty, the first pair that moves repeated; moving is {:.0} counts (the larger of {} and {} x the rest sd {:.2}); travel priced at {:.0} counts/s at {} V (the nameplate's {:.0} deg/s, {:.2} counts/deg: the converter's {ADC_COUNTS} counts over the profile's rated {:.1} deg travel); back-EMF read over the coast's first {} rows, at least the larger of {} counts and {} x the largest a level-0 pulse that left the pot still shows; a wedged train gets one press each way at {:.2}% duty ({:.3} V, the speed voltage or the servo's duty_max_q15) for at most {} s; every drive under a dead-man of {} ticks ({} s), priced into its time",
         polarity::PULSE_S,
         polarity::COAST_S,
         cfg.volts(cfg.start_q15),
@@ -1117,7 +1116,7 @@ async fn body<P: Pipe>(
     });
     let heat = match i.thermal {
         Some(t) => HeatModel::new(i.board, t, cfg.r_ohm, b.counts_per_a, b.tick_hz),
-        None => Err("no thermal values entered".into()),
+        None => Err("no heat model (the profile's thermal)".into()),
     };
     let env = std::mem::replace(
         &mut b.env,
@@ -1132,6 +1131,11 @@ async fn body<P: Pipe>(
         counts_per_a: b.counts_per_a,
     };
     let mut ladder = Ladder::new(cfg);
+    (rig.tell)(super::Unit {
+        at: of,
+        of,
+        what: "pulses",
+    });
     let on = OnServo {
         stream: b.stream,
         deadman_ticks: b.deadman_ticks,
@@ -1176,10 +1180,6 @@ fn keep_bursts(
         lines.push(format!("kept {csv}"));
     }
     Ok(())
-}
-
-fn est(value: f64, unit: &str, source: &str) -> Value {
-    json!({"value": value, "lo": null, "hi": null, "unit": unit, "source": source})
 }
 
 fn rise_json(r: &Rise) -> Value {
@@ -1336,14 +1336,15 @@ pub async fn probe<P: Pipe>(rig: &mut Rig<'_, P>, i: &ProbeInputs<'_>) -> Result
 /// each named so nothing takes it for the stored one.
 pub fn estimates(pooled: Option<&Rise>, r_price: Option<f64>) -> Map<String, Value> {
     let mut m = Map::new();
+    let fit = Scatter::Once(pooled.map_or(1, |p| p.pairs));
     if let Some(p) = pooled {
         let src = "part A's period-pair fit with an intercept over the bursts not first after a sign change and not set aside (a first window current over 12 % off its sign and level's others), nominal scales, the rotor free: planning grade, never a set field nor a rules input";
-        m.insert("r_plan_free_ohm".into(), est(p.r_ohm, "ohm", src));
-        m.insert("l_plan_free_h".into(), est(p.l_h, "H", src));
-        m.insert("tau_plan_free_s".into(), est(p.tau_s, "s", src));
+        m.insert("r_plan_free_ohm".into(), estimate(p.r_ohm, fit, "ohm", src));
+        m.insert("l_plan_free_h".into(), estimate(p.l_h, fit, "H", src));
+        m.insert("tau_plan_free_s".into(), estimate(p.tau_s, fit, "s", src));
     }
     if let Some(r) = r_price {
-        m.insert("r_price_ohm".into(), est(r, "ohm", PRICE_WORDS));
+        m.insert("r_price_ohm".into(), estimate(r, fit, "ohm", PRICE_WORDS));
     }
     m
 }
@@ -1383,7 +1384,7 @@ fn result_json(
             "r_price_ohm": c.r_ohm, "unwedge_q15": c.unwedge_q15,
             "threshold_counts": c.threshold, "emf_min_counts": c.emf_min, "emf_floor_gain": polarity::EMF_FLOOR_GAIN,
             "emf_bound_counts": l.emf_bound(), "rated_cps": c.rated_cps,
-            "counts_per_deg": {"value": b.counts_per_deg, "source": "the converter's counts over the nameplate's travel_deg: more than the pot spans, so travel is priced high"},
+            "counts_per_deg": {"value": b.counts_per_deg, "source": "the converter's counts over the profile's rated_travel_deg: more than the pot spans, so travel is priced high"},
             "pulses": l.pulses().iter().map(|p| json!({
                 "n": p.planned.n, "level": p.planned.level, "repeat": p.planned.repeat, "unwedge": p.planned.unwedge, "dir": p.planned.dir,
                 "duty_q15": p.planned.duty_q15, "volts": p.planned.volts, "time_s": p.planned.time_s, "priced_counts": p.planned.priced_counts,
@@ -1488,7 +1489,7 @@ mod tests {
         let d = Descriptor::parse(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../descriptors/osc-servo/0.1.json"
+                "/../descriptors/osc-servo/0.2.json"
             ))
             .expect("descriptor"),
         )
@@ -1496,6 +1497,8 @@ mod tests {
         let id = Id::new(1);
         let addr = field(&d, "drive_polarity").expect("field").addr;
         let stored = block_on(c.read(id, addr, 1)).expect("read")[0] != 0;
+        let before = block_on(crate::state::read(&mut c, id, &d)).expect("state");
+        assert!(!before.unsaved, "the seed is saved");
         let (stop, clock) = (AtomicBool::new(false), || 0.0);
         let mut sink = MemSink::default();
         let mut ledger = Ledger {
@@ -1511,6 +1514,7 @@ mod tests {
                 sink: &mut sink,
                 stop: &stop,
                 clock: &clock,
+                tell: &crate::steps::untold,
             };
             block_on(correct(&mut rig, &mut ledger, stored, &mut lines)).expect("corrects")
         };
@@ -1533,6 +1537,12 @@ mod tests {
         );
         assert_eq!(block_on(c.read(id, addr, 1)).expect("read"), [stored as u8]);
         assert!(exit.torque_off && !exit.rebooted);
+        // every field back, 0 differences; the write left the unsaved bit,
+        // which the command's end clears with a reboot
+        let after = block_on(crate::state::read(&mut c, id, &d)).expect("state");
+        assert_eq!(after.hash(&d), before.hash(&d), "{exit}");
+        assert!(after.unsaved, "{exit}");
+        crate::steps::testkit::cleared(&mut c, &d, &before, &exit.to_string());
     }
 
     /// Before any R a burst is priced at the most current the board's trip,

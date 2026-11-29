@@ -3,6 +3,7 @@
 //! tunable per board (within the analog/digital pin buckets the chip + this
 //! board's free-pin set allow) lives here.
 
+use osc_servo_core::NtcSite;
 use osc_servo_core::estimator::window::SettleGain;
 use osc_servo_drivers::Level;
 
@@ -74,6 +75,7 @@ pub struct Ntc {
     pub pullup_ohm: u32,
     pub r25_ohm: u32,
     pub beta: u16,
+    pub site: NtcSite,
 }
 
 /// Schematic-derived constants identical across every unit of a PCB design.
@@ -90,6 +92,9 @@ pub struct Calibration {
     pub vmotor_bias: Divider,
     /// Supply connector -> VSYS drop across the input diode at rest, mV.
     pub rail_drop_mv: u16,
+    /// The lowest rail the board reads, mV at the rail tap: the rail
+    /// fold's zero and the voltage math's floor (`KernelTiming`).
+    pub rail_floor_mv: u16,
     /// DMM-measured VDD at the chip pin; the v006 ADC reference is VDD itself.
     pub vdd_mv: u16,
     /// Shortest drive window (TIM1 ticks) with a valid shunt sample.

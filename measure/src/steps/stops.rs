@@ -1,7 +1,7 @@
 //! Step 3, the stops and the seated R and L, on the probe's result: its
 //! proven sign, its pricing R and its ceiling. Metal trains only, for now.
 //!
-//! The two stops are found by [`super::seek`]: two seats a stop, the low
+//! The two stops are found by [`super::seek`]: three seats a stop, the low
 //! stop and the high alternated, every drive open loop and host-polled
 //! every [`seek::POLL_S`] under a [`POLL_DEADMAN_S`] bus dead-man, at
 //! three duties from the probe: the approach (the level that proved the
@@ -20,7 +20,10 @@
 //! there only under a granted permit (protocol sec 5.8). They are read by
 //! [`crate::fit::seated`]: the first of each group out, the period-pair
 //! fit with no intercept per burst, medians over both stops and both
-//! levels.
+//! levels. The volts are read over the board's terminal offset (stage 1
+//! terminal-chain) and R and L over its window scale (stage 1
+//! sample-timing), the identification notebook's two board terms
+//! ([`seated_scales`]).
 //!
 //! Every window of a drive is priced before it starts, at its duty for
 //! its time and the dead-man: the envelope prices a rung up to a burst's
@@ -38,11 +41,11 @@ use serde_json::{Map, Value, json};
 
 use super::polarity::{self, HANDS, STALLED, Stop};
 use super::probe::{self, FromRest, NOT_METAL};
-use super::seek::{self, Act, Seek, SeekCfg, WRONG_WAY_COUNTS, toward};
+use super::seek::{self, Act, SEATS_A_STOP, Seek, SeekCfg, WRONG_WAY_COUNTS, toward};
 use super::shunt::{self, AFTER_READS, Arm, Shunted};
 use super::{
-    Check, Ended, Halt, Rig, Verdict, interrupted, mean_u16, mode_value, read_u8, read_u16, rest,
-    write,
+    Check, Ended, Halt, Rig, Scatter, Verdict, estimate, interrupted, mean_u16, mode_value,
+    read_u8, read_u16, rest, write,
 };
 use crate::Board;
 use crate::capture::burst::{self, CHANS_DIFF};
@@ -62,9 +65,11 @@ use crate::sink::Sink;
 use crate::state::{self, State, field};
 
 pub const STEP: &str = "stops";
+/// The units the step tells: its seats, [`SEATS_A_STOP`] at each stop.
+pub const UNITS: u32 = 2 * SEATS_A_STOP as u32;
 pub const RESULT: &str = "results/stops.json";
-const METHOD: &str = "stops-and-seated-rl";
-const REVISION: u32 = 2;
+pub const METHOD: &str = "stops-and-seated-rl";
+pub const REVISION: u32 = 5;
 /// Every poll of every leg, a row each.
 pub const POLLS: &str = "captures/stops/polls.csv";
 /// The bus dead-man a polled drive runs under, s: five poll periods, so a
@@ -79,25 +84,8 @@ pub const BURSTS_A_LEVEL: usize = 4;
 /// The longest the current may take back to the rest zero after a seat,
 /// s.
 pub const ZERO_WAIT_S: f64 = 1.0;
-/// A stop's two seats within this, counts.
-pub const SEATS_APART_MAX: f64 = seek::WALK_MAX_COUNTS;
-/// The stops at least a quarter of the converter's range apart.
-pub const SPAN_MIN_COUNTS: f64 = ADC_COUNTS / 4.0;
-/// The span over the nameplate's travel, counts a degree.
-pub const COUNTS_PER_DEG: (f64, f64) = (10.0, 30.0);
 /// A stop this close to a converter rail is flagged.
 pub const RAIL_NEAR_COUNTS: f64 = 8.0;
-pub const KEPT_MIN: usize = 6;
-/// The two stops' R within this share of their mean: the winding's R
-/// moves a few percent with the rotor's angle, and the two stops are two
-/// angles.
-pub const STOPS_R_SHARE: f64 = 0.10;
-/// The burst-to-burst sd of R inside the groups, over the median.
-pub const R_SD_MAX: f64 = 0.03;
-/// The two stops' R are compared only when each keeps this many bursts.
-pub const KEPT_A_STOP_MIN: usize = 2;
-/// Over this share of the bursts in the fit set aside as bridged warns.
-pub const BRIDGED_WARN_SHARE: f64 = 0.25;
 /// Two reads of the pos this far apart hold a torn read: the reply copies
 /// a two-byte field a byte at a time out of the tick block the ADC DMA
 /// lands each scan, so a read that straddles a landing across a byte
@@ -250,6 +238,30 @@ fn num(state: &State, d: &osc_client::descriptor::Descriptor, name: &str) -> Res
         .ok_or_else(|| Refused(format!("the state read holds no {name}")))
 }
 
+/// What a seated burst is read through: the servo's sense scales, and the
+/// board's edge lags, window scale and terminal offset, as the stage 3
+/// identification notebook reads its bursts at a held seat.
+pub fn seated_scales(
+    b: &Board,
+    counts_per_a: f64,
+    terminal_counts_per_v: f64,
+) -> Result<Scales, Refused> {
+    let c = b.stage_1("a seated burst cannot be read")?;
+    let edges = c.burst_edges;
+    Ok(Scales {
+        counts_per_a,
+        terminal_counts_per_v,
+        terminal_offset_counts: c.terminal_offset_counts,
+        window_scale: c.window_scale,
+        lags: Lags {
+            on: edges.on_ticks,
+            tap_on: edges.tap_on_ticks,
+            off: edges.off_ticks,
+            settle: edges.settle_ticks,
+        },
+    })
+}
+
 /// A seated burst's rung, priced as part A prices one: blocked at the
 /// most current the board's trip, the 0.5 ohm floor and a stated stall
 /// allow.
@@ -343,7 +355,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &StopsInputs<'_>) -> Result<Be
         )));
     }
     let thermal = i.thermal.ok_or_else(|| {
-        Refused("no thermal values entered (--thermal): the heat of a press cannot be priced, so nothing drives".into())
+        Refused("no heat model (the profile's thermal): the heat of a press cannot be priced, so nothing drives".into())
     })?;
     let line = tel::line(rig.c, rig.id).await?;
     line.admit(Layout::Raw)?;
@@ -358,7 +370,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &StopsInputs<'_>) -> Result<Be
     let faults = read_u8_raw(rig, "fault_flags").await?;
     if faults != 0 {
         return Err(Refused(format!(
-            "a fault is latched (fault_flags {faults:#04x}): `osc status` names it"
+            "a fault is latched (fault_flags {faults:#04x}): `osc-bus status` names it"
         )));
     }
     let stored = state
@@ -374,30 +386,23 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &StopsInputs<'_>) -> Result<Be
     }
     let b = i.board;
     if !(b.oc_trip_ma.is_finite() && b.oc_trip_ma > 0.0) {
-        return Err(Refused(format!(
-            "the board's description ({}) states no overcurrent trip: a burst cannot be priced",
-            b.name
-        )));
+        return Err(Refused(
+            "the servo's board states no overcurrent trip (CALIB oc_trip_ma reads 0): a burst cannot be priced".into(),
+        ));
     }
-    let edges = b.burst_edges.ok_or_else(|| {
-        Refused(format!(
-            "the board's description ({}) holds no bridge edge lags (burst_edges): a burst cannot be read",
-            b.name
-        ))
-    })?;
+    let sense = rest::Sense::of(&state, rig.d)?;
+    let scales = seated_scales(b, sense.counts_per_a(), sense.terminal_counts_per_v())?;
     let bridge_min_ticks = b.bridge_min_ticks.ok_or_else(|| {
-        Refused(format!(
-            "the board's description ({}) states no bridge_min_ticks: the seat duty cannot be checked against the bridge's shortest pulse",
-            b.name
-        ))
+        Refused(
+            "the servo's board states no bridge_min_ticks (CALIB reads 0): the seat duty cannot be checked against the bridge's shortest pulse".into(),
+        )
     })?;
     let speed = np
         .speed_row()
         .ok_or_else(|| Refused("the nameplate has no usable no_load".into()))?;
     let travel_deg = np
-        .travel_deg
-        .ok_or_else(|| Refused("the nameplate has no usable travel_deg".into()))?;
-    let sense = rest::Sense::of(&state, rig.d)?;
+        .rated_travel_deg
+        .ok_or_else(|| Refused("the nameplate has no usable rated_travel_deg".into()))?;
     let servo = meta::servo(&state, rig.d, &line);
     let pos_read = read_pos(rig.c, rig.id, rig.d).await?;
     let pos = pos_read.pos;
@@ -416,18 +421,6 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &StopsInputs<'_>) -> Result<Be
             cfg.volts(cfg.approach_q15)
         )));
     }
-    let scales = Scales {
-        counts_per_a: sense.counts_per_a(),
-        terminal_counts_per_v: sense.terminal_counts_per_v(),
-        terminal_offset_counts: 0.0,
-        window_scale: 1.0,
-        lags: Lags {
-            on: edges.on_ticks,
-            tap_on: edges.tap_on_ticks,
-            off: edges.off_ticks,
-            settle: edges.settle_ticks,
-        },
-    };
     let trip_a = b.oc_trip_ma / 1000.0;
     let stall = np
         .stall_row()
@@ -935,13 +928,14 @@ fn shots_of(taken: &[SeatShot]) -> Vec<Shot> {
 }
 
 /// The finder on the servo: each act of [`Seek`] written and polled, the
-/// seated bursts at each seat, a line a leg and a seat.
+/// seated bursts at each seat where `bursts`, a line a leg and a seat.
 async fn drive<P: Pipe>(
     rig: &mut Rig<'_, P>,
     b: &mut Before,
     seek: &mut Seek,
     found: &mut Found,
     lines: &mut Vec<String>,
+    bursts: bool,
 ) -> Result<(), Halt> {
     let mut on = OnServo::default();
     let mut said = 0;
@@ -1037,7 +1031,23 @@ async fn drive<P: Pipe>(
             Act::Seated(seat) => {
                 halt_drive(rig, b, &mut on).await?;
                 interrupted(rig.stop)?;
-                seat_bursts(rig, b, &seat, found, lines).await?;
+                if bursts {
+                    (rig.tell)(super::Unit {
+                        at: seat.n as u32,
+                        of: UNITS.max(seat.n as u32),
+                        what: "seat",
+                    });
+                    seat_bursts(rig, b, &seat, found, lines).await?;
+                } else {
+                    lines.push(format!(
+                        "seat {}: the {} stop reads {:.0} counts (range {:.0} over the last {} s)",
+                        seat.n,
+                        seat.stop.word(),
+                        seat.pos,
+                        seat.range,
+                        seek::READ_S
+                    ));
+                }
                 interrupted(rig.stop)?;
                 let (p, t) = logged_poll(rig, seek, 0, found).await?;
                 pos = p;
@@ -1082,8 +1092,9 @@ pub(crate) async fn correct<P: Pipe>(
 /// The open-loop setup a drive step on the stops runs under: torque off,
 /// the fields it changes kept for the way out, the probe's sign volatile
 /// where it found the stored one wrong, the peak cap unset, the soft limits out
-/// to the physical range `soft`, OpenLoop, zero duty, the step's dead-man,
-/// then torque on. Whether the sign was corrected.
+/// to the physical range `soft` in one write (each side is checked against
+/// the other, and 0 / 0, off, is no side alone), OpenLoop, zero duty, the
+/// step's dead-man, then torque on. Whether the sign was corrected.
 pub(crate) async fn open_loop<P: Pipe>(
     rig: &mut Rig<'_, P>,
     ledger: &mut Ledger,
@@ -1108,8 +1119,7 @@ pub(crate) async fn open_loop<P: Pipe>(
         correct(rig, ledger, probe, lines).await?;
     }
     write(rig, "current_limit_counts", &[0, 0]).await?;
-    write(rig, "pos_min_soft_counts", &soft[0]).await?;
-    write(rig, "pos_max_soft_counts", &soft[1]).await?;
+    write(rig, "pos_min_soft_counts", &soft.concat()).await?;
     write(rig, "mode", &[open_loop]).await?;
     write(rig, "goal_duty", &[0, 0]).await?;
     write(rig, "bus_deadman_ticks", &deadman_ticks.to_le_bytes()).await?;
@@ -1148,17 +1158,115 @@ async fn body<P: Pipe>(
         seek::WINDOW_S
     ));
     let mut s = Seek::new(b.cfg.clone());
-    let ran = drive(rig, b, &mut s, found, lines).await;
+    let ran = drive(rig, b, &mut s, found, lines, true).await;
     found.seek = Some(s);
     ran
 }
 
-/// A stop as its seats read it.
+/// What a re-seat found: how it ended, and the high stop's seat.
+pub struct Reseated {
+    pub ended: Ended,
+    pub seat: Option<f64>,
+}
+
+async fn reseat_body<P: Pipe>(
+    rig: &mut Rig<'_, P>,
+    b: &mut Before,
+    low: f64,
+    ledger: &mut Ledger,
+    found: &mut Found,
+    lines: &mut Vec<String>,
+) -> Result<(), Halt> {
+    found.corrected = open_loop(rig, ledger, &b.probe, &b.soft, b.deadman_ticks, lines).await?;
+    lines.push(format!(
+        "volatile: the peak cap unset, the soft limits out to the physical range {:.0}..{:.0}, OpenLoop; dead-man {} ticks ({} s), then torque on at zero duty; the approach {:.3} V and the seat {:.3} V, the stops step's own",
+        b.soft_counts.0,
+        b.soft_counts.1,
+        b.deadman_ticks,
+        rest::DEADMAN_S,
+        b.cfg.volts(b.cfg.approach_q15),
+        b.cfg.volts(b.cfg.seat_q15)
+    ));
+    let mut s = Seek::reseat(b.cfg.clone(), Stop::High, low);
+    let ran = drive(rig, b, &mut s, found, lines, false).await;
+    found.seek = Some(s);
+    ran
+}
+
+/// A resume's re-seat of the high stop (plan sec 5.4): one approach to it
+/// at the stops step's own duties and permit, one seat read and no burst,
+/// then a leave to the middle of that seat and `low`, the low stop the run
+/// read. The polls are kept at `polls` in the run folder; it ends through
+/// the way out as the step does.
+pub async fn reseat<P: Pipe>(
+    rig: &mut Rig<'_, P>,
+    i: &StopsInputs<'_>,
+    low: f64,
+    polls: &str,
+) -> Result<Reseated, Refused> {
+    let mut b = before(rig, i).await?;
+    let mut lines = vec![format!(
+        "re-seat: the high stop from {:.0} counts, rail {:.2} V",
+        b.pos, b.rail_v
+    )];
+    let mut ledger = Ledger::default();
+    let mut found = Found::default();
+    let ran = reseat_body(rig, &mut b, low, &mut ledger, &mut found, &mut lines).await;
+    let exit = guard::exit(rig.c, rig.id, rig.d, &ledger).await;
+    let kept = rig
+        .sink
+        .write(polls, polls_csv(&found.polls).as_bytes())
+        .map(|()| {
+            lines.push(format!(
+                "kept {} ({} polls)",
+                rig.sink.shown(polls),
+                found.polls.len()
+            ))
+        })
+        .map_err(Halt::from);
+    let seek = found.seek.as_ref();
+    if let Some(s) = seek {
+        lines.extend(s.path().iter().map(|p| format!("decision: {p}")));
+    }
+    let seat = seek.and_then(|s| {
+        s.seats()
+            .iter()
+            .find(|x| x.stop == Stop::High)
+            .map(|x| x.pos)
+    });
+    let finished = seek.is_some_and(Seek::finished);
+    let (way, why) = match (&ran, &kept) {
+        (Err(h), _) => (h.way(), Some(h.why())),
+        (Ok(()), Err(h)) => (Way::Error, Some(h.why())),
+        (Ok(()), Ok(())) if !exit.torque_off => (
+            Way::Refused,
+            Some("torque_enable did not read back 0 at the end".into()),
+        ),
+        (Ok(()), Ok(())) if !finished || seat.is_none() => (
+            Way::Refused,
+            Some("the re-seat did not read the high stop".into()),
+        ),
+        _ => (Way::Done, None),
+    };
+    Ok(Reseated {
+        ended: Ended {
+            way,
+            why,
+            exit,
+            lines,
+        },
+        seat,
+    })
+}
+
+/// A stop as its seats read it: the median of its seats, their sample sd
+/// and their range.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StopRead {
     pub stop: Stop,
     pub seats: Vec<f64>,
     pub median: f64,
+    pub sd: Option<f64>,
     pub spread: f64,
 }
 
@@ -1174,6 +1282,7 @@ fn stop_read(seek: &Seek, s: Stop) -> Option<StopRead> {
     let lo = seats.iter().copied().fold(f64::INFINITY, f64::min);
     Some(StopRead {
         stop: s,
+        sd: crate::fit::sd(&seats, 1),
         seats,
         median: m,
         spread: hi - lo,
@@ -1196,20 +1305,8 @@ fn check(name: &str, value: String, bound: String, verdict: Verdict) -> Check {
 /// What to do when a check refuses the step.
 pub fn advice(name: &str) -> &'static str {
     match name {
-        "each stop's two seats agree" => {
-            "a stopper that yields or a stall that was no stop: check the horn and the stops, then run the step again"
-        }
-        "the stops are a travel apart" | "the span fits the nameplate's travel" => {
-            "a stall short of a stop, or a nameplate travel_deg that is not this servo's: check travel_deg and that the horn turns freely, then run the step again"
-        }
         "the start lies between the stops" => HANDS,
-        "kept bursts in the fit" | "burst-to-burst spread of R" => {
-            "the bursts scattered: run the step again with the cable seated; if it is refused again, check the motor leads"
-        }
-        "the two stops read the same R" => {
-            "a seat that was no stop, or the brushes bridging two commutator bars at one seat: run the step again; if it is refused again, check the horn and the stops"
-        }
-        "R is a motor's this board can read" | "L / R is a motor's this board can read" => {
+        "R is a motor's this board can read" => {
             "not a motor this board can read: check the motor leads and the board"
         }
         "the current is back at zero after each burst" => {
@@ -1219,67 +1316,48 @@ pub fn advice(name: &str) -> &'static str {
     }
 }
 
-/// The stops' checks, pure: the seats, the span against the converter and
-/// the nameplate's travel, the start between them, a stop by a rail.
-pub fn judge_stops(seek: &Seek, travel_deg: f64) -> Vec<Check> {
+/// The stops' checks, pure: each stop's seats and their spread and the
+/// span against the converter, reported; the start between them, a stop by
+/// a rail. The seats pace the steps after and are reported; no degree is
+/// read off them (the table step reads the stops by the ripple).
+pub fn judge_stops(seek: &Seek) -> Vec<Check> {
     let (Some(lo), Some(hi)) = (stop_read(seek, Stop::Low), stop_read(seek, Stop::High)) else {
         return vec![check(
             "both stops found",
             format!("{} seats read", seek.seats().len()),
-            "two seats at each stop".into(),
+            format!("{SEATS_A_STOP} seats at each stop"),
             Verdict::Fail,
         )];
     };
     let mut out = Vec::new();
     let said = |r: &StopRead| {
         format!(
-            "{} {} ({:.0} apart)",
+            "{} stop seats {}: {:.0} {}, n {}, spread {:.0} counts",
             r.stop.word(),
             r.seats
                 .iter()
                 .map(|p| format!("{p:.0}"))
                 .collect::<Vec<_>>()
                 .join(", "),
+            r.median,
+            r.sd.map_or("no sd".into(), |sd| format!("+/- {sd:.1}")),
+            r.seats.len(),
             r.spread
         )
     };
-    out.push(check(
-        "each stop's two seats agree",
+    out.push(Check::reported(
+        "each stop's seats",
         format!("{}; {}", said(&lo), said(&hi)),
-        format!("two seats each, within {SEATS_APART_MAX} counts"),
-        pass(
-            lo.seats.len() == 2
-                && hi.seats.len() == 2
-                && lo.spread <= SEATS_APART_MAX
-                && hi.spread <= SEATS_APART_MAX,
-        ),
     ));
     let span = hi.median - lo.median;
-    out.push(check(
-        "the stops are a travel apart",
+    out.push(Check::reported(
+        "the stops' span",
         format!(
-            "low {:.0}, high {:.0}: {span:.0} counts",
-            lo.median, hi.median
+            "low {:.0}, high {:.0}: {span:.0} counts, {:.0}% of the converter's range",
+            lo.median,
+            hi.median,
+            100.0 * span / ADC_COUNTS
         ),
-        format!("at least {SPAN_MIN_COUNTS:.0} counts, a quarter of the converter's range"),
-        pass(span >= SPAN_MIN_COUNTS),
-    ));
-    let cpd = span / travel_deg;
-    let (a, z) = COUNTS_PER_DEG;
-    out.push(check(
-        "the span fits the nameplate's travel",
-        format!(
-            "{span:.0} counts over the nameplate's {travel_deg:.1} deg: {cpd:.2} counts/deg{}",
-            if cpd < a {
-                ": too few, the stops closer than the travel needs"
-            } else if cpd > z {
-                ": too many, the stops farther apart than the travel allows"
-            } else {
-                ""
-            }
-        ),
-        format!("{a} to {z} counts/deg: a {ADC_COUNTS:.0}-count pot over 60 to 360 deg"),
-        pass((a..=z).contains(&cpd)),
     ));
     let start = seek.start_pos().unwrap_or(f64::NAN);
     out.push(check(
@@ -1349,98 +1427,55 @@ pub fn judge_reads(seek: Option<&Seek>, torn: &[Torn]) -> Check {
     )
 }
 
-/// The seated read's checks, pure.
+/// The seated read's checks, pure: the winding R this board can read and
+/// the bridge letting go refuse; the counts, the stops' agreement and the
+/// spreads are reported.
 pub fn judge_r(r: &SeatedRead, shots: &[SeatShot]) -> Vec<Check> {
     let mut out = Vec::new();
     let at = |s: usize| move |b: &seated::BurstRead| b.stop == s;
     let kept = [0, 1].map(|s| r.kept().filter(|b| b.stop == s).count());
-    let all = kept[0] + kept[1];
-    out.push(check(
-        "kept bursts in the fit",
-        format!("{all} (low {}, high {})", kept[0], kept[1]),
-        format!("at least {KEPT_MIN} in all"),
-        pass(all >= KEPT_MIN),
-    ));
-    let (lo, hi) = (r.r(at(0)), r.r(at(1)));
-    let enough = kept.map(|k| k >= KEPT_A_STOP_MIN);
-    let one = match enough {
-        [true, false] => lo.map(|s| (Stop::Low, s, Stop::High, kept[1])),
-        [false, true] => hi.map(|s| (Stop::High, s, Stop::Low, kept[0])),
-        _ => None,
-    };
-    match (lo.filter(|_| enough[0]), hi.filter(|_| enough[1]), one) {
-        (_, _, Some((s, r, other, n))) => out.push(check(
-            "the two stops read the same R",
-            format!(
-                "the R is the {} stop's alone, {:.4} ohm: the {} stop keeps {n}",
-                s.word(),
-                r.median,
-                other.word()
-            ),
-            format!(
-                "compared when each stop keeps {KEPT_A_STOP_MIN}; a warning when one keeps fewer"
-            ),
-            Verdict::Warn,
-        )),
-        (Some(a), Some(b), None) => {
-            let apart = (a.median - b.median).abs() / ((a.median + b.median) / 2.0);
-            out.push(check(
-                "the two stops read the same R",
-                format!(
-                    "low {:.4} ohm, high {:.4} ohm: {:.2}% apart",
-                    a.median,
-                    b.median,
-                    100.0 * apart
-                ),
-                format!(
-                    "within {:.0}%: more is a bridged seat or a seat that was no stop",
-                    100.0 * STOPS_R_SHARE
-                ),
-                pass(apart <= STOPS_R_SHARE),
-            ));
-        }
-        _ => out.push(check(
-            "the two stops read the same R",
-            format!("low keeps {}, high {}", kept[0], kept[1]),
-            format!("{KEPT_A_STOP_MIN} kept at a stop at least"),
-            Verdict::Fail,
-        )),
-    }
     let bridged = [0, 1].map(|s| r.bridged().filter(|b| b.stop == s).count());
-    let cut = bridged[0] + bridged[1];
-    let in_fit = cut + all;
-    let share = if in_fit == 0 {
-        0.0
-    } else {
-        cut as f64 / in_fit as f64
+    out.push(Check::reported(
+        "kept bursts in the fit",
+        format!(
+            "{} (low {}, high {}); {} more set aside as bridged (low {}, high {})",
+            kept[0] + kept[1],
+            kept[0],
+            kept[1],
+            bridged[0] + bridged[1],
+            bridged[0],
+            bridged[1]
+        ),
+    ));
+    let ohm = |x: Option<Spread>| {
+        x.map_or("no kept burst".to_string(), |s| {
+            format!("{:.4} ohm", s.median)
+        })
     };
-    out.push(check(
-        "few bursts read a bridged brush",
-        format!(
-            "{cut} of {in_fit} bursts in the fit set aside as bridged (low {}, high {})",
-            bridged[0], bridged[1]
-        ),
-        format!(
-            "at most {:.0}% of them; a warning, never a refusal",
-            100.0 * BRIDGED_WARN_SHARE
-        ),
-        if share > BRIDGED_WARN_SHARE {
-            Verdict::Warn
-        } else {
-            Verdict::Pass
+    let (lo, hi) = (r.r(at(0)), r.r(at(1)));
+    out.push(Check::reported(
+        "the two stops' R",
+        match (lo, hi) {
+            (Some(a), Some(b)) => format!(
+                "low {:.4} ohm ({} kept), high {:.4} ohm ({} kept): {:.2}% apart",
+                a.median,
+                kept[0],
+                b.median,
+                kept[1],
+                100.0 * (a.median - b.median).abs() / ((a.median + b.median) / 2.0)
+            ),
+            _ => format!("low {}, high {}", ohm(lo), ohm(hi)),
         },
     ));
-    let sd = r.r_sd_within_groups();
-    out.push(check(
+    out.push(Check::reported(
         "burst-to-burst spread of R",
-        sd.map_or("no group of two kept bursts".into(), |s| {
-            format!(
-                "{:.2}% (the median of each group's sd over the pooled median)",
-                100.0 * s
-            )
-        }),
-        format!("within {:.0}%", 100.0 * R_SD_MAX),
-        pass(sd.is_some_and(|s| s <= R_SD_MAX)),
+        r.r_sd_within_groups()
+            .map_or("no group of two kept bursts".into(), |s| {
+                format!(
+                    "{:.2}% (the median of each group's sd over the pooled median)",
+                    100.0 * s
+                )
+            }),
     ));
     let (r0, r1) = probe::R_RANGE_OHM;
     match r.r(|_| true) {
@@ -1457,23 +1492,15 @@ pub fn judge_r(r: &SeatedRead, shots: &[SeatShot]) -> Vec<Check> {
             Verdict::Fail,
         )),
     }
-    let (t0, t1) = probe::TAU_RANGE_PERIODS;
-    match r.tau(|_| true) {
-        Some(t) => {
-            let periods = t.median / r.period_s;
-            out.push(check(
-                "L / R is a motor's this board can read",
-                format!("{:.1} us, {periods:.2} PWM periods", 1e6 * t.median),
-                format!("{t0} to {t1} periods"),
-                pass((t0..=t1).contains(&periods)),
-            ));
-        }
-        None => out.push(check(
-            "L / R is a motor's this board can read",
-            "no kept burst".into(),
-            "a median".into(),
-            Verdict::Fail,
-        )),
+    if let Some(t) = r.tau(|_| true) {
+        out.push(Check::reported(
+            "L / R",
+            format!(
+                "{:.1} us, {:.2} PWM periods",
+                1e6 * t.median,
+                t.median / r.period_s
+            ),
+        ));
     }
     let after = shots.iter().map(|s| s.after_a.abs()).fold(0.0, f64::max);
     out.push(check(
@@ -1492,8 +1519,14 @@ fn spread_json(s: Option<Spread>, scale: f64) -> Value {
     })
 }
 
-fn est(value: f64, unit: &str, source: &str) -> Value {
-    json!({"value": value, "lo": null, "hi": null, "unit": unit, "source": source})
+/// A pooled median as an estimate: the bursts' sd and count.
+fn est(s: &Spread, unit: &str, source: &str) -> Value {
+    estimate(
+        s.median,
+        Scatter::of(s.sd_share * s.median, s.n),
+        unit,
+        source,
+    )
 }
 
 /// Keep every poll in [`POLLS`].
@@ -1521,7 +1554,7 @@ fn keep_bursts(
     Ok(())
 }
 
-/// Step 3 on the servo: two seats a stop and their bursts, then the way
+/// Step 3 on the servo: three seats a stop and their bursts, then the way
 /// out. Refused with nothing written when it cannot start; once it has
 /// written, it ends through the guard whatever happens, and keeps its
 /// captures and result.
@@ -1574,7 +1607,7 @@ pub async fn stops<P: Pipe>(rig: &mut Rig<'_, P>, i: &StopsInputs<'_>) -> Result
     if let Some(s) = &found.seek {
         lines.extend(s.path().iter().map(|p| format!("decision: {p}")));
         if finished {
-            checks.extend(judge_stops(s, b.travel_deg));
+            checks.extend(judge_stops(s));
             checks.extend(judge_r(&read, &found.shots));
         }
         checks.push(judge_reads(Some(s), &found.torn));
@@ -1663,7 +1696,7 @@ fn result_json(
     let stops = seek.map_or(Value::Null, |s| {
         let one = |stop: Stop| {
             stop_read(s, stop).map_or(Value::Null, |r| {
-                json!({"median_counts": r.median, "seats_counts": r.seats, "spread_counts": r.spread})
+                json!({"median_counts": r.median, "seats_counts": r.seats, "sd_counts": r.sd, "n": r.seats.len(), "spread_counts": r.spread})
             })
         };
         let (lo, hi) = (stop_read(s, Stop::Low), stop_read(s, Stop::High));
@@ -1671,8 +1704,7 @@ fn result_json(
         json!({
             "low": one(Stop::Low), "high": one(Stop::High),
             "travel_counts": span,
-            "counts_per_deg": span.map(|x| x / b.travel_deg),
-            "travel_deg": {"value": b.travel_deg, "source": "the nameplate's travel_deg"},
+            "rated_travel_deg": {"value": b.travel_deg, "source": "the profile's rated_travel_deg"},
             "start_counts": s.start_pos(),
             "seats": s.seats().iter().map(|x| json!({"n": x.n, "stop": x.stop.word(), "pos_counts": x.pos, "range_counts": x.range, "walk_counts": x.walk})).collect::<Vec<_>>(),
             "legs": s.legs().iter().map(|l| json!({"n": l.n, "kind": l.kind.word(), "toward": l.toward.word(), "from_counts": l.from, "to_counts": l.to, "secs": l.secs, "top_q15": l.top_q15, "top_v": s.cfg().volts(l.top_q15)})).collect::<Vec<_>>(),
@@ -1689,22 +1721,22 @@ fn result_json(
         t.dedup();
         t.into_iter().map(|(_, c)| c).collect()
     };
-    let src = "seated bursts from rest at both stops, 25 % and 40 % of the rail into the stop, the period-pair fit with no intercept per burst on the nominal scales and the board's edge lags, the first of each group and any whose first window current is over 12 % off its group's others set aside, then any whose own R reads over 8 % under the median R of the run's kept bursts at its level, both stops together (two passes, the median taken again), the median over the kept";
+    let src = "seated bursts from rest at both stops, 25 % and 40 % of the rail into the stop, the period-pair fit with no intercept per burst on the nominal scales and the board's edge lags, volts over the board's terminal offset and R and L over its window scale (notebooks stage 1 terminal-chain and sample-timing), the first of each group and any whose first window current is over 12 % off its group's others set aside, then any whose own R reads over 8 % under the median R of the run's kept bursts at its level, both stops together (two passes, the median taken again), the median over the kept";
     let mut estimates = Map::new();
     if let Some(r) = read.r(all) {
-        estimates.insert("r_seated_ohm".into(), est(r.median, "ohm", src));
+        estimates.insert("r_seated_ohm".into(), est(&r, "ohm", src));
     }
     if let Some(r) = read.r25(all) {
         estimates.insert(
             "r_seated_25c_ohm".into(),
-            est(r.median, "ohm", "the seated R per burst through copper's slope (the kernel's ALPHA_Q26) from the board NTC read before its seat's bursts, the median"),
+            est(&r, "ohm", "the seated R per burst through copper's slope (the kernel's ALPHA_Q26) from the board NTC read before its seat's bursts, the median"),
         );
     }
     if let Some(l) = read.l(all) {
-        estimates.insert("l_seated_h".into(), est(l.median, "H", src));
+        estimates.insert("l_seated_h".into(), est(&l, "H", src));
     }
     if let Some(t) = read.tau(all) {
-        estimates.insert("tau_seated_s".into(), est(t.median, "s", src));
+        estimates.insert("tau_seated_s".into(), est(&t, "s", src));
     }
     let c = &b.cfg;
     json!({
@@ -1737,7 +1769,7 @@ fn result_json(
             "scales": {"counts_per_a": b.scales.counts_per_a, "terminal_counts_per_v": b.scales.terminal_counts_per_v,
                        "terminal_offset_counts": b.scales.terminal_offset_counts, "window_scale": b.scales.window_scale,
                        "lags_ticks": {"on": b.scales.lags.on, "tap_on": b.scales.lags.tap_on, "off": b.scales.lags.off, "settle": b.scales.lags.settle},
-                       "source": "the nominal sense block read off the servo and the board's burst_edges; no edge term, no window scale"},
+                       "source": "the nominal sense block read off the servo; the board's burst_edges, terminal_offset_counts (notebooks stage 1 terminal-chain) and window_scale (stage 1 sample-timing); no edge term"},
         },
         "drives": {
             "approach_q15": c.approach_q15, "approach_v": c.volts(c.approach_q15),
@@ -1839,7 +1871,7 @@ mod tests {
         Descriptor::parse(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../descriptors/osc-servo/0.1.json"
+                "/../descriptors/osc-servo/0.2.json"
             ))
             .expect("descriptor"),
         )
@@ -1860,9 +1892,8 @@ mod tests {
         (0..4096u32)
             .map(|i| TelSample {
                 tick: TelemetryTick {
-                    _scan: [0; 10],
+                    _scan: [0; 9],
                     pos,
-                    vref_raw: 1490,
                     vbus_raw: 1241,
                     ntc_raw: 2010,
                     current_raw: 1206,
@@ -1887,13 +1918,14 @@ mod tests {
         inner.seed_calibrated(0);
         inner.set_track(0, still());
         let log = Log::default();
-        let c = block_on(Client::connect(Spy {
+        let mut c = block_on(Client::connect(Spy {
             inner,
             log: log.clone(),
             on_write,
             on_read,
         }))
         .expect("connect");
+        c.set_resend(true);
         (c, log)
     }
 
@@ -1935,6 +1967,7 @@ mod tests {
         c: Client<Spy>,
         stored: bool,
         files: std::collections::BTreeMap<String, Vec<u8>>,
+        told: Vec<crate::steps::Unit>,
     }
 
     /// The step on the simulated servo, which has no motor and runs no
@@ -1956,17 +1989,15 @@ mod tests {
         let np: Nameplate =
             serde_json::from_str(include_str!("../../testdata/mg90-d/nameplate.json"))
                 .expect("nameplate");
-        let board: Board =
-            serde_json::from_str(include_str!("../../boards/osc-dev-v006.json")).expect("board");
-        let thermal: ThermalInputs =
-            serde_json::from_str(include_str!("../../testdata/mg90-d/thermal.json"))
-                .expect("thermal");
+        let board: Board = crate::steps::testkit::board();
+        let thermal: ThermalInputs = crate::steps::testkit::thermal();
         let (rest, probe) = (rest_json(), probe_json(stored, stored != found_flips));
         let t = Cell::new(0.0);
         let clock = || {
             t.set(t.get() + 0.011);
             t.get()
         };
+        let told = crate::steps::testkit::Told::default();
         let mut sink = MemSink::default();
         let stopped = {
             let mut rig = Rig {
@@ -1976,6 +2007,7 @@ mod tests {
                 sink: &mut sink,
                 stop,
                 clock: &clock,
+                tell: &told.tell(),
             };
             block_on(stops(
                 &mut rig,
@@ -2011,6 +2043,7 @@ mod tests {
             c,
             stored,
             files: sink.files,
+            told: told.take(),
         }
     }
 
@@ -2185,6 +2218,15 @@ mod tests {
             "{:?}",
             e.why
         );
+        assert_eq!(
+            r.told,
+            [crate::steps::Unit {
+                at: 1,
+                of: UNITS,
+                what: "seat"
+            }],
+            "the first seat told, at zero duty, before its bursts"
+        );
         let rail_v = r.stopped.result.as_ref().expect("result")["rail_v"]
             .as_f64()
             .expect("rail");
@@ -2242,6 +2284,101 @@ mod tests {
             lines.contains("leg 1, approach toward the low stop"),
             "{lines}"
         );
+    }
+
+    /// The run of [`an_approach_and_seat_write_in_order_under_the_ceiling`]
+    /// with the approach's first duty write lost `write` times in a row and
+    /// its first poll read of the pos `read` times.
+    fn lost_in_the_approach(write: u32, read: u32) -> Ran {
+        let driven = Rc::new(Cell::new(false));
+        let on_write = {
+            let driven = driven.clone();
+            move |d: &Descriptor| -> OnWrite {
+                let (duty, driven) = (addr(d, "goal_duty"), driven.clone());
+                Box::new(move |a, b, pipe| {
+                    if a == duty && b != [0, 0] && !driven.get() {
+                        driven.set(true);
+                        pipe.lose_next(write);
+                        pipe.set_track(0, still_at(1900));
+                    }
+                })
+            }
+        };
+        let on_read = move |d: &Descriptor| -> OnRead {
+            let (pos, driven, mut first) = (addr(d, "pos"), driven.clone(), true);
+            Box::new(move |a, pipe| {
+                if a == pos && driven.get() && first {
+                    first = false;
+                    pipe.lose_next(read);
+                }
+            })
+        };
+        run_read(false, on_write, on_read, &AtomicBool::new(false))
+    }
+
+    /// One reply lost in the approach, a write's or a read's, is sent once
+    /// more: the step runs on to the end of a run that lost none, and the
+    /// way out counts the resends. The same one lost twice in a row aborts
+    /// the step through the way out, torque off.
+    #[test]
+    fn a_reply_lost_once_in_the_approach_is_resent_and_twice_aborts() {
+        let clean = lost_in_the_approach(0, 0);
+        let e = &clean.stopped.ended;
+        let why = e.why.clone().unwrap_or_default();
+        assert_eq!(e.way, Way::Error, "no shunt burst on the fake: {why}");
+        assert!(why.contains("seat 1 burst 1"), "{why}");
+        assert!(
+            !e.exit.lines.iter().any(|l| l.contains("sent once more")),
+            "{}",
+            e.exit
+        );
+        for (write, read, said) in [
+            (1, 0, "1 instruction drew no reply and was sent once more"),
+            (0, 1, "1 instruction drew no reply and was sent once more"),
+            (1, 1, "2 instructions drew no reply and were sent once more"),
+        ] {
+            let r = lost_in_the_approach(write, read);
+            let e = &r.stopped.ended;
+            assert_eq!(
+                (e.way, e.why.as_deref()),
+                (Way::Error, Some(why.as_str())),
+                "lost {write} write, {read} read"
+            );
+            assert_eq!(e.exit.lines.last().map(String::as_str), Some(said));
+            let res = r.stopped.result.as_ref().expect("result");
+            assert_eq!(
+                res["exit"].as_array().and_then(|l| l.last()),
+                Some(&json!(said))
+            );
+            let duties: Vec<&(&str, Vec<u8>)> = r
+                .writes
+                .iter()
+                .filter(|w| w.0 == "goal_duty" && w.1 != [0, 0])
+                .collect();
+            let sent: Vec<&(&str, Vec<u8>)> = clean
+                .writes
+                .iter()
+                .filter(|w| w.0 == "goal_duty" && w.1 != [0, 0])
+                .collect();
+            assert_eq!(duties[0], duties[write as usize], "the same duty again");
+            assert_eq!(
+                duties[write as usize..],
+                sent[..],
+                "then the clean run's duties"
+            );
+        }
+        for (write, read) in [(2, 0), (0, 2)] {
+            let r = lost_in_the_approach(write, read);
+            let e = &r.stopped.ended;
+            assert_eq!(e.way, Way::Error, "{:?}", e.why);
+            let why = e.why.as_deref().unwrap_or("");
+            assert!(why.starts_with("bus: no reply (slot 0)"), "{why}");
+            assert!(e.exit.torque_off, "{}", e.exit);
+            assert_eq!(
+                e.exit.lines.last().map(String::as_str),
+                Some("1 instruction drew no reply and was sent once more")
+            );
+        }
     }
 
     /// A dead-man latched in a drive refuses with the stall sentence; an
@@ -2320,6 +2457,7 @@ mod tests {
             block_on(c.read(ID, addr(&d, "drive_polarity"), 1)).expect("read"),
             [r.stored as u8]
         );
+        crate::steps::testkit::fields_back(&mut c, &d, true, &e.exit.to_string());
         let lines = e.lines.join("\n");
         assert!(
             lines.contains("written volatile") && lines.contains("puts the stored"),
@@ -2334,11 +2472,8 @@ mod tests {
         let np: Nameplate =
             serde_json::from_str(include_str!("../../testdata/mg90-d/nameplate.json"))
                 .expect("nameplate");
-        let board: Board =
-            serde_json::from_str(include_str!("../../boards/osc-dev-v006.json")).expect("board");
-        let thermal: ThermalInputs =
-            serde_json::from_str(include_str!("../../testdata/mg90-d/thermal.json"))
-                .expect("thermal");
+        let board: Board = crate::steps::testkit::board();
+        let thermal: ThermalInputs = crate::steps::testkit::thermal();
         let mut f = Facts::new(&np, rail_v);
         f.polarity_proven = true;
         f.ntc_c = Some(25.0);
@@ -2362,13 +2497,14 @@ mod tests {
         let mut m = Seek::new(c.clone());
         let mut t = 0.0;
         let mut act = m.start(t, pos);
-        let mut rise = 0.0f64;
+        let (mut rise, mut priced) = (0.0f64, 0.0f64);
         for _ in 0..100_000 {
             match act {
                 Act::Drive { q15, permit, price } => {
                     if let Some(span) = price {
                         let r = window_rung("w", q15, span, permit, pos, &c, 4.8, rated);
                         rise = rise.max(env.admit(&r).expect("admitted").rise_c);
+                        priced += r.time_s + r.gap_s;
                     }
                     let v = c.volts(q15) - 0.4;
                     if v > 0.0 {
@@ -2386,10 +2522,9 @@ mod tests {
                         assert!(lowered.is_none(), "{lowered:?}");
                         for _ in 0..BURSTS_A_LEVEL {
                             let v = q as f64 / Q15 * 5.0;
-                            at_burst_r(&mut env, v, 2.2, None, |e| {
-                                e.admit(&burst_rung("b".into(), q * dir as i16, s.pos))
-                            })
-                            .expect("a burst");
+                            let b = burst_rung("b".into(), q * dir as i16, s.pos);
+                            at_burst_r(&mut env, v, 2.2, None, |e| e.admit(&b)).expect("a burst");
+                            priced += b.time_s + b.gap_s;
                         }
                     }
                     t += 1.5;
@@ -2400,7 +2535,11 @@ mod tests {
             }
         }
         assert!(m.finished(), "{:?}", m.path());
-        println!("whole run: peak priced rise {rise:.2} C");
+        assert_eq!(m.seats().len(), 2 * SEATS_A_STOP);
+        println!(
+            "whole run: {} seats, peak priced rise {rise:.2} C, {priced:.2} s priced, {t:.1} s on the clock",
+            m.seats().len()
+        );
         let mut worst = envelope(5.0);
         let n = (seek::LEG_MAX_S / seek::WINDOW_S).ceil() as usize;
         for _ in 0..n {
@@ -2425,6 +2564,14 @@ mod tests {
     /// The machine run to its end on a shaft between `lo` and `hi` from
     /// `start`, a jam at `jam` stopping it going down at any duty.
     fn found(start: f64, lo: f64, hi: f64, jam: Option<f64>) -> Seek {
+        found_walked(start, &[lo], hi, jam)
+    }
+
+    /// As [`found`], the low stop at `los[k]` once the high stop has been
+    /// seated `k` times, the last of them after that.
+    fn found_walked(start: f64, los: &[f64], hi: f64, jam: Option<f64>) -> Seek {
+        let mut lo = los[0];
+        let mut high_seats = 0;
         let c = cfg_of(5.0);
         let mut pos = start;
         let mut m = Seek::new(c.clone());
@@ -2444,7 +2591,11 @@ mod tests {
                     t += seek::POLL_S;
                     act = m.feed(t, pos);
                 }
-                Act::Seated(_) => {
+                Act::Seated(seat) => {
+                    if seat.stop == Stop::High {
+                        high_seats += 1;
+                        lo = los[high_seats.min(los.len() - 1)];
+                    }
                     t += 1.5;
                     act = m.resume(t, pos);
                 }
@@ -2464,33 +2615,70 @@ mod tests {
     }
 
     /// The stops of the bench servo pass; a jam short of the low stop that
-    /// seated twice is refused by the span against the nameplate's travel;
-    /// a stop by a converter rail is accepted and flagged.
+    /// seated three times is accepted, its short span reported; a stop by
+    /// a converter rail is accepted and flagged. No degree is read off the
+    /// seats.
     #[test]
-    fn the_stops_are_judged_by_their_seats_span_and_start() {
-        let travel = 184.33;
-        let ok = judge_stops(&found(2000.0, 432.0, 3626.0, None), travel);
-        assert!(ok.iter().all(|c| c.verdict == Verdict::Pass), "{ok:?}");
-
-        let jam = judge_stops(&found(2000.0, 432.0, 3626.0, Some(1900.0)), travel);
-        let (v, said) = verdict(&jam, "the span fits the nameplate's travel");
-        assert_eq!(v, Verdict::Fail, "{said}");
-        assert!(said.contains("too few"), "{said}");
-        assert!(advice("the span fits the nameplate's travel").contains("travel_deg"));
-
-        let short = judge_stops(&found(2000.0, 1500.0, 2400.0, None), travel);
-        assert_eq!(
-            verdict(&short, "the stops are a travel apart").0,
-            Verdict::Fail
+    fn the_stops_are_judged_by_their_seats_and_start_and_the_span_reported() {
+        let ok = judge_stops(&found(2000.0, 432.0, 3626.0, None));
+        assert!(
+            ok.iter()
+                .all(|c| matches!(c.verdict, Verdict::Pass | Verdict::NotJudged)),
+            "{ok:?}"
         );
 
-        let rail = judge_stops(&found(2000.0, 4.0, 3626.0, None), travel);
+        let jam = judge_stops(&found(2000.0, 432.0, 3626.0, Some(1900.0)));
+        assert!(jam.iter().all(|c| c.verdict != Verdict::Fail), "{jam:?}");
+        assert!(
+            jam.iter().all(|c| !c.value.contains("counts/deg")),
+            "{jam:?}"
+        );
+
+        let short = judge_stops(&found(2000.0, 1500.0, 2400.0, None));
+        let (v, said) = verdict(&short, "the stops' span");
+        assert_eq!(v, Verdict::NotJudged, "{said}");
+        assert!(said.contains("900 counts"), "{said}");
+
+        let rail = judge_stops(&found(2000.0, 4.0, 3626.0, None));
         let (v, said) = verdict(&rail, "no stop at a converter rail");
         assert!(
             v == Verdict::Warn && said.contains("low stop at 4"),
             "{said}"
         );
         assert!(rail.iter().all(|c| c.verdict != Verdict::Fail), "{rail:?}");
+    }
+
+    /// A low stop whose seats read 6, 12 and 109: every seat is pressed,
+    /// the stop is their median, and their spread is reported, never
+    /// refused.
+    #[test]
+    fn a_stops_seat_spread_is_reported_not_refused() {
+        let m = found_walked(2000.0, &[6.0, 12.0, 109.0], 3626.0, None);
+        assert!(m.finished(), "{:?}", m.path());
+        let low: Vec<f64> = m
+            .seats()
+            .iter()
+            .filter(|x| x.stop == Stop::Low)
+            .map(|x| x.pos)
+            .collect();
+        assert_eq!(low, [6.0, 12.0, 109.0]);
+        let checks = judge_stops(&m);
+        assert!(
+            checks.iter().all(|c| c.verdict != Verdict::Fail),
+            "{checks:?}"
+        );
+        let (v, said) = verdict(&checks, "each stop's seats");
+        assert_eq!(v, Verdict::NotJudged, "{said}");
+        assert!(
+            said.contains("low stop seats 6, 12, 109: 12 +/- 57.8, n 3, spread 103 counts"),
+            "{said}"
+        );
+        assert!(
+            said.contains("high stop seats 3626, 3626, 3626: 3626 +/- 0.0, n 3, spread 0 counts"),
+            "{said}"
+        );
+        let lo = stop_read(&m, Stop::Low).expect("a low stop");
+        assert_eq!((lo.median, lo.spread), (12.0, 103.0));
     }
 
     /// Kept bursts of `r` ohm at a stop, three a group at both levels and
@@ -2523,58 +2711,67 @@ mod tests {
             .collect()
     }
 
-    /// The two stops' R within 10 % pass; 11 % apart refuses and names both;
-    /// under six kept bursts in all refuses; a stop that keeps under two
-    /// leaves the R the other stop's alone, a warning.
+    /// The two stops' R, however far apart, and however few bursts each
+    /// keeps, are reported; a read with no kept burst has no R and
+    /// refuses.
     #[test]
-    fn the_seated_r_is_judged_across_the_stops() {
+    fn the_seated_r_across_the_stops_is_reported() {
         let read = |a: f64, b: f64, n: usize| SeatedRead {
             bursts: [burst_reads(0, a, n), burst_reads(1, b, n)].concat(),
             period_s: 50e-6,
         };
-        // the two seats of a bench run: about 7 % apart, two rotor angles
-        for (a, b) in [(4.20, 4.30), (4.40, 4.12)] {
+        let not_failed = |c: &[Check]| c.iter().all(|c| c.verdict != Verdict::Fail);
+        for (a, b) in [(4.20, 4.30), (4.40, 4.12), (4.20, 4.70)] {
             let ok = judge_r(&read(a, b, 3), &[]);
-            assert!(ok.iter().all(|c| c.verdict == Verdict::Pass), "{ok:?}");
+            assert!(not_failed(&ok), "{ok:?}");
         }
         let apart = judge_r(&read(4.20, 4.70, 3), &[]);
-        let (v, said) = verdict(&apart, "the two stops read the same R");
-        assert_eq!(v, Verdict::Fail);
+        let (v, said) = verdict(&apart, "the two stops' R");
+        assert_eq!(v, Verdict::NotJudged);
         assert!(
-            said.contains("low 4.2") && said.contains("high 4.7"),
+            said.contains("low 4.2") && said.contains("high 4.7") && said.contains("% apart"),
             "{said}"
         );
-        let lone = |n: usize| SeatedRead {
+        let lone = SeatedRead {
             bursts: [
                 burst_reads(0, 4.20, 3),
-                burst_reads(1, 3.0, 1)[..n].to_vec(),
+                burst_reads(1, 3.0, 1)[..1].to_vec(),
             ]
             .concat(),
             period_s: 50e-6,
         };
-        let one = judge_r(&lone(1), &[]);
-        assert!(one.iter().all(|c| c.verdict != Verdict::Fail), "{one:?}");
-        let (v, said) = verdict(&one, "the two stops read the same R");
-        assert_eq!(v, Verdict::Warn);
-        assert!(
-            said.contains("the low stop's alone") && said.contains("high stop keeps 1"),
-            "{said}"
-        );
+        let one = judge_r(&lone, &[]);
+        assert!(not_failed(&one), "{one:?}");
+        let (_, said) = verdict(&one, "kept bursts in the fit");
+        assert!(said.contains("low 12, high 1"), "{said}");
         let few = SeatedRead {
             bursts: [
-                burst_reads(0, 4.20, 1),
+                burst_reads(0, 4.20, 1)[..1].to_vec(),
                 burst_reads(1, 4.25, 1)[..1].to_vec(),
             ]
             .concat(),
             period_s: 50e-6,
         };
         let few = judge_r(&few, &[]);
-        assert_eq!(verdict(&few, "kept bursts in the fit").0, Verdict::Fail);
+        assert!(not_failed(&few), "{few:?}");
+        let (_, said) = verdict(&few, "burst-to-burst spread of R");
+        assert_eq!(said, "no group of two kept bursts");
+        let none = judge_r(
+            &SeatedRead {
+                bursts: Vec::new(),
+                period_s: 50e-6,
+            },
+            &[],
+        );
+        assert_eq!(
+            verdict(&none, "R is a motor's this board can read").0,
+            Verdict::Fail
+        );
     }
 
     /// Bursts reading low at one stop are set aside by their own R against
-    /// the level's median, both stops together; over a quarter of the fit
-    /// set aside warns, and the stops then agree.
+    /// the level's median, both stops together, and counted; the stops
+    /// then agree.
     #[test]
     fn bridged_bursts_are_set_aside_by_their_own_r() {
         let mut low = burst_reads(1, 4.10, 3);
@@ -2587,11 +2784,7 @@ mod tests {
             bursts: [burst_reads(0, 4.20, 3), low].concat(),
             period_s: 50e-6,
         };
-        let before = judge_r(&r, &[]);
-        assert_eq!(
-            verdict(&before, "the two stops read the same R").0,
-            Verdict::Fail
-        );
+        let (_, before) = verdict(&judge_r(&r, &[]), "the two stops' R");
         r.set_aside_bridged();
         assert_eq!(r.bridged().count(), 8, "{:?}", r.bursts);
         assert!(r.bridged().all(|b| b.stop == 1 && b.k > 1));
@@ -2600,11 +2793,19 @@ mod tests {
             after.iter().all(|c| c.verdict != Verdict::Fail),
             "{after:?}"
         );
-        let (v, said) = verdict(&after, "few bursts read a bridged brush");
-        assert_eq!(v, Verdict::Warn, "8 of 24: {said}");
-        assert!(said.contains("8 of 24"), "{said}");
-        let (v, _) = verdict(&after, "the two stops read the same R");
-        assert_eq!(v, Verdict::Pass);
+        let (_, said) = verdict(&after, "kept bursts in the fit");
+        assert!(
+            said.contains("8 more set aside as bridged (low 0, high 8)"),
+            "{said}"
+        );
+        let (_, apart) = verdict(&after, "the two stops' R");
+        let share = |s: &str| -> f64 {
+            s.rsplit(": ")
+                .next()
+                .and_then(|t| t.trim_end_matches("% apart").parse().ok())
+                .expect("share")
+        };
+        assert!(share(&apart) < share(&before), "{before} -> {apart}");
     }
 
     #[test]

@@ -13,7 +13,7 @@ impl Medium {
         self.omega_bemf = fast.close_bemf_half(
             self.r_hat_q12,
             xw_q12,
-            cfg.motor.recip_ke_q,
+            cfg.motor.recip_ke_q610,
             self.recip_arr_q24,
         );
     }

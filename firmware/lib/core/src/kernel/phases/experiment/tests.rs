@@ -27,6 +27,7 @@ const TIMING: KernelTiming = KernelTiming {
     bemf_min_ticks: 0,
     bridge_min_ticks: 0,
     i_settle_gain: window::SettleGain::UNITY,
+    rail_floor_counts: 0,
     brush_dev_max: 0,
     amps_per_count_q17: 0,
 };
@@ -96,8 +97,8 @@ fn seed(shared: &Shared) {
         c.limits.oc_trip_ticks = 4;
         c.limits.openloop_zero_brake = false;
         let cal = &mut t.calib;
-        cal.sense.i_window_min_ticks = 100;
-        cal.sense.v_window_min_ticks = 100;
+        cal.timing.i_window_min_ticks = 100;
+        cal.timing.v_window_min_ticks = 100;
         t.telemetry.refs.current_bias_counts = BIAS;
         t.control.lifecycle.torque_enable = false;
         t.control.lifecycle.mode = Mode::Position;
@@ -122,7 +123,6 @@ fn frame(pos: u16, current: u16) -> SensorFrame {
         vmotor_a_trough: 3000,
         vmotor_b: 40,
         vmotor_b_trough: 40,
-        vref_raw: 1489,
         vbus_raw: 1100,
         ntc_raw: 2048,
     }
@@ -181,8 +181,8 @@ fn openloop_duty_is_the_goal() {
     }
     assert_eq!(k.duty_q15(), GOAL);
     sh.table.with(|t| {
-        assert_eq!(t.telemetry.mode.mode_active, Mode::OpenLoop as u8);
-        assert_eq!(t.telemetry.mode.fault_code, faults::CODE_NONE);
+        assert_eq!(t.telemetry.state.mode_active, Mode::OpenLoop as u8);
+        assert_eq!(t.telemetry.state.fault_code, faults::CODE_NONE);
         assert_eq!(t.telemetry.common.fault_flags, 0);
     });
     // the other way round, in the wiring's frame
@@ -233,8 +233,8 @@ fn the_trip_coasts_and_the_ack_rearms() {
     }
     sh.table.with(|t| {
         assert_eq!(t.telemetry.common.fault_flags, faults::BIT_OVER_CURRENT);
-        assert_eq!(t.telemetry.mode.fault_code, faults::CODE_OVER_CURRENT);
-        assert_eq!(t.telemetry.mode.mode_active, Mode::OpenLoop as u8);
+        assert_eq!(t.telemetry.state.fault_code, faults::CODE_OVER_CURRENT);
+        assert_eq!(t.telemetry.state.mode_active, Mode::OpenLoop as u8);
     });
     sh.table
         .with_mut(|t| t.control.lifecycle.torque_enable = false);
@@ -289,7 +289,7 @@ fn the_deadman_counts_bus_silence() {
     lapses(&mut k, &sh, f);
     run_to(&mut k, &sh, f, phase::SPARE_A);
     sh.table.with(|t| {
-        assert_eq!(t.telemetry.mode.fault_code, faults::CODE_DEADMAN);
+        assert_eq!(t.telemetry.state.fault_code, faults::CODE_DEADMAN);
         assert_eq!(t.telemetry.common.fault_flags, faults::BIT_DEADMAN);
     });
 
@@ -400,7 +400,7 @@ fn the_deadman_reloads_a_field_written_under_torque() {
 #[test]
 fn the_deadman_publishes_the_permit_grant() {
     let f = frame(2000, BIAS);
-    let flags = |sh: &Shared| sh.table.with(|t| t.telemetry.limits.limit_flags);
+    let flags = |sh: &Shared| sh.table.with(|t| t.telemetry.state.limit_flags);
 
     let sh = Shared::new();
     seed(&sh);
@@ -631,16 +631,16 @@ fn publish_is_the_truth() {
         assert_eq!(t.telemetry.tick.pos, 1234);
         assert_eq!(t.telemetry.tick.i_tick_counts, 300);
         assert_eq!(t.telemetry.refs.current_bias_counts, BIAS);
-        assert_ne!(t.telemetry.limits.window_floor_q15, 0);
-        assert_ne!(t.telemetry_ext.limits_ext.window_v_floor_q15, 0);
-        assert_eq!(t.telemetry.mode.mode_active, Mode::OpenLoop as u8);
-        assert_eq!(t.telemetry.mode.fault_code, faults::CODE_NONE);
+        assert_ne!(t.telemetry.refs.window_floor_q15, 0);
+        assert_ne!(t.telemetry.refs.window_v_floor_q15, 0);
+        assert_eq!(t.telemetry.state.mode_active, Mode::OpenLoop as u8);
+        assert_eq!(t.telemetry.state.fault_code, faults::CODE_NONE);
         assert_eq!(t.telemetry.common.fault_flags, 0);
         let e = &t.telemetry.estimates;
         assert_eq!(
             (
                 e.theta_hat_q16,
-                e.omega_hat_cps,
+                e.omega_hat_q16,
                 e.tau_d_counts,
                 e.i_lim_counts,
                 e.t_winding_cc,
@@ -649,15 +649,15 @@ fn publish_is_the_truth() {
             ),
             (0, 0, 0, 0, 0, 0, 0)
         );
-        assert_eq!(t.telemetry.mode.omega_hat_src, 0);
-        assert_eq!(t.telemetry.limits.limit_flags, 0);
-        assert_eq!(t.telemetry_ext.therm.t_ntc_cc, 0);
-        assert_eq!(t.telemetry_ext.therm.therm_flags, 0);
+        assert_eq!(t.telemetry.estimates.omega_hat_src, 0);
+        assert_eq!(t.telemetry.state.limit_flags, 0);
+        assert_eq!(t.telemetry.estimates.t_ntc_cc, 0);
+        assert_eq!(t.telemetry.estimates.therm_flags, 0);
     });
     scan(&mut k, &sh, frame(1234, BIAS + 3000), 2 * DECIM_MED as u32);
     sh.table.with(|t| {
-        assert_eq!(t.telemetry.mode.fault_code, faults::CODE_OVER_CURRENT);
+        assert_eq!(t.telemetry.state.fault_code, faults::CODE_OVER_CURRENT);
         assert_eq!(t.telemetry.common.fault_flags, faults::BIT_OVER_CURRENT);
-        assert_eq!(t.telemetry.limits.limit_flags, 0);
+        assert_eq!(t.telemetry.state.limit_flags, 0);
     });
 }

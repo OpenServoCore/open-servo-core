@@ -16,11 +16,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use common::{ID, descriptor, every_protection, record, table};
+use common::{ID, descriptor, record, table};
 use futures_lite::future::block_on;
 use osc_client::fake::{FakePipe, TelSample, TelemetryTick};
 use osc_client::pipe::{Pipe, PipeError};
 use osc_client::{BaudRate, Client, Inst, Opcode, mgmt};
+use osc_measure::fit::cruise as cruise_fit;
 use osc_measure::guard::Way;
 use osc_measure::install;
 use osc_measure::nameplate::Nameplate;
@@ -41,6 +42,8 @@ const FC_MA: f64 = 40.0;
 const FV_MA_PER_CPS: f64 = 0.011;
 /// The duty the plant's legs run at: wide, past the settle table.
 const DUTY: i16 = 600;
+/// The rail every row and poll reads, tap counts.
+const VBUS_RAW: u16 = 1241;
 /// Rows a leg's motion runs past its burst, then the shaft holds.
 const SLACK: usize = 200;
 const HOLD: usize = 20000;
@@ -105,6 +108,8 @@ struct Bus {
     inverse: Vec<(f64, u16)>,
     bias: f64,
     counts_per_a: f64,
+    /// The window term the crest sample carries at [`DUTY`], counts.
+    term: u16,
     at: f64,
     speed: f64,
     goal_speed: Option<f64>,
@@ -113,10 +118,9 @@ struct Bus {
 fn sample(pot: u16, current_raw: u16, duty: i16, k: usize) -> TelSample {
     TelSample {
         tick: TelemetryTick {
-            _scan: [0; 10],
+            _scan: [0; 9],
             pos: pot,
-            vref_raw: 1490,
-            vbus_raw: 1241,
+            vbus_raw: VBUS_RAW,
             ntc_raw: 2010,
             current_raw,
             vmotor_a: 773,
@@ -180,7 +184,7 @@ impl Bus {
             } else {
                 let ma = FC_MA + FV_MA_PER_CPS * self.speed.abs();
                 let counts = (self.counts_per_a * ma / 1e3).round() as u16;
-                (bias + counts, DUTY * goal.signum() as i16)
+                (bias + counts + self.term, DUTY * goal.signum() as i16)
             };
             track.push(sample(self.pot(self.at), raw, duty, k));
         }
@@ -243,7 +247,7 @@ impl Pipe for Bus {
                     if a == addr("goal_velocity") && payload.len() == 6 && i.hold() {
                         self.goal_speed = Some(word() as f64);
                     }
-                    if a == addr("chunk0_addr") && payload.len() >= 12 {
+                    if a == addr("tel_chunk0_addr") && payload.len() >= 12 {
                         self.arms += 1;
                         (self.hook)(self.arms, &mut self.inner, &mut self.knobs);
                         let rows = u16::from_le_bytes([payload[10], payload[11]]);
@@ -294,6 +298,7 @@ fn servo(pot: u16, hook: Hook) -> (Client<Bus>, Log) {
         inverse: Vec::new(),
         bias: 0.0,
         counts_per_a: 0.0,
+        term: 0,
         at: 0.0,
         speed: 0.0,
         goal_speed: None,
@@ -307,7 +312,6 @@ fn servo(pot: u16, hook: Hook) -> (Client<Bus>, Log) {
         &d,
         &rec,
         Some(&table().points),
-        &every_protection(&rec),
         &mut Vec::new(),
     ))
     .expect("the set of record installs");
@@ -316,9 +320,22 @@ fn servo(pot: u16, hook: Hook) -> (Client<Bus>, Log) {
     let lin = Lin::new(s.lut.effective(), s.slots(&d).as_deref());
     let mut inverse: Vec<(f64, u16)> = (0..4096u16).map(|r| (lin.counts(r), r)).collect();
     inverse.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let bias = block_on(c.read(ID, addr("current_bias_counts"), 2)).expect("bias");
+    let word = |c: &mut Client<Bus>, name: &str| {
+        let b = block_on(c.read(ID, addr(name), 2)).expect(name);
+        u16::from_le_bytes([b[0], b[1]])
+    };
+    let bias = word(&mut c, "current_bias_counts");
+    let g = word(&mut c, "g_window_q016");
+    let arr = word(&mut c, "pwm_period_ticks");
     let p = c.pipe_mut();
-    p.bias = u16::from_le_bytes([bias[0], bias[1]]) as f64;
+    // the resistance a kernel would publish, the record's, and the rail
+    // the samples carry
+    p.inner.sim_mut().servo_table_mut(0, |t| {
+        t.telemetry.estimates.r_hat_q12 = 3676;
+        t.telemetry.tick.vbus_raw = VBUS_RAW;
+    });
+    p.term = cruise_fit::term_counts(g, DUTY as i64, VBUS_RAW as i64, arr as i64) as u16;
+    p.bias = bias as f64;
     p.counts_per_a = rest::Sense::of(&s, &d).expect("sense").counts_per_a();
     p.inverse = inverse;
     p.lin = Some(lin.clone());
@@ -333,19 +350,29 @@ fn nameplate() -> Nameplate {
 }
 
 fn board() -> Board {
-    common::load("boards/osc-dev-v006.json")
+    common::board()
 }
 
 fn run_with(
     c: &mut Client<Bus>,
     stop: &AtomicBool,
     sink: &mut MemSink,
-    stops: Option<&Value>,
+    table: Option<&Value>,
+) -> Result<Cruised, Refused> {
+    run_on(c, stop, sink, table, &board())
+}
+
+fn run_on(
+    c: &mut Client<Bus>,
+    stop: &AtomicBool,
+    sink: &mut MemSink,
+    table: Option<&Value>,
+    b: &Board,
 ) -> Result<Cruised, Refused> {
     let d = descriptor();
     let time = c.pipe_mut().clock.clone();
     let clock = move || time.get();
-    let (np, b) = (nameplate(), board());
+    let np = nameplate();
     let mut rig = Rig {
         c,
         id: ID,
@@ -353,13 +380,14 @@ fn run_with(
         sink,
         stop,
         clock: &clock,
+        tell: &osc_measure::steps::untold,
     };
     block_on(cruise::cruise(
         &mut rig,
         &CruiseInputs {
             nameplate: &np,
-            board: &b,
-            stops,
+            board: b,
+            table,
         },
     ))
 }
@@ -481,7 +509,19 @@ fn every_speed_cruises_and_the_step_is_accepted() {
                 .is_some_and(|s| s.contains("standard error"))
         );
     }
-    assert!(r["line"]["coulomb_se_from"].is_string(), "{}", r["line"]);
+    assert!(r["line"]["coulomb_se_ma"].is_number(), "{}", r["line"]);
+    let legs = r["legs"].as_array().expect("legs");
+    assert!(
+        legs.iter().all(
+            |l| l["before"]["vbus_raw"].as_f64() == Some(VBUS_RAW as f64)
+                && l["after"]["t_winding_cc"].is_number()
+                && l["read_share"] == 1.0
+        ),
+        "{}",
+        r["legs"]
+    );
+    assert_eq!(r["t_read_cc"], legs[0]["before"]["t_winding_cc"]);
+    assert_eq!(r["scales"]["r_hat_q12"], 3676);
     let mid = r["travel"]["middle_counts"].as_f64().expect("middle");
     let centered = r["position_centered_counts"].as_f64().expect("centered");
     assert!((centered - mid).abs() <= 24.0, "{centered} {mid}");
@@ -501,7 +541,7 @@ fn every_speed_cruises_and_the_step_is_accepted() {
         "the legs and the stops"
     );
     for k in &held {
-        assert!(matches!(&l[k + 1], Ev::Write(a, _, true) if *a == addr("chunk0_addr")));
+        assert!(matches!(&l[k + 1], Ev::Write(a, _, true) if *a == addr("tel_chunk0_addr")));
         assert_eq!(l[k + 2], Ev::Commit);
     }
     let goals: Vec<i32> = held
@@ -511,7 +551,7 @@ fn every_speed_cruises_and_the_step_is_accepted() {
             Ev::Commit => unreachable!(),
         })
         .collect();
-    assert_eq!(&goals[..5], &[302, -302, 302, -302, 0], "{goals:?}");
+    assert_eq!(&goals[..5], &[322, -322, 322, -322, 0], "{goals:?}");
     assert_eq!(&goals[15..], &[4025, -4025, 4025, -4025, 0], "{goals:?}");
     drop(l);
 
@@ -555,6 +595,24 @@ fn every_speed_cruises_and_the_step_is_accepted() {
     );
 }
 
+/// The cruise reads no stage 1 word: on a board that publishes none it
+/// cruises as on the dev board, to the same line.
+#[test]
+fn a_board_without_characterization_still_cruises() {
+    let line = |b: &Board| {
+        let (mut c, _) = servo(MID_POT, Box::new(|_, _, _| {}));
+        let mut sink = MemSink::default();
+        let v = run_on(&mut c, &AtomicBool::new(false), &mut sink, None, b).expect("starts");
+        assert!(v.accepted(), "{}", said(&v));
+        result(&sink)["estimates"].clone()
+    };
+    let mut w = common::board_record().registers;
+    w.window_scale_q15 = 0;
+    let bare = Board::decode(&w).expect("decodes");
+    assert!(bare.characterization.is_none());
+    assert_eq!(line(&bare), line(&board()));
+}
+
 /// A shaft that never cruises: every leg reads a shaft at rest, set aside,
 /// and the line is refused; the shaft still ends at the middle.
 #[test]
@@ -576,9 +634,8 @@ fn a_shaft_at_rest_sets_every_leg_aside() {
     assert!(r["position_centered_counts"].is_number());
 }
 
-/// Refused with nothing written: torque on, a fault, a stamp that is not
-/// the live set's, a data state that refuses the closed loops, soft limits
-/// not inside the stops, a shaft by a soft limit.
+/// Refused with nothing written: torque on, a fault, a Ke the servo's belt
+/// refuses the closed loops on, a shaft by the step's bound.
 #[test]
 fn the_step_refuses_before_any_write() {
     let refused = |c: &mut Client<Bus>, log: &Log, word: &str| {
@@ -593,12 +650,6 @@ fn the_step_refuses_before_any_write() {
             "nothing written: {e}: {w:?}"
         );
         assert!(sink.files.is_empty());
-    };
-    let restamp = |c: &mut Client<Bus>| {
-        let d = descriptor();
-        let s = block_on(state::read(c, ID, &d)).expect("state");
-        let f = d.field("plant_stamp").expect("plant_stamp");
-        block_on(c.write(ID, f.addr, &s.stamp.computed.to_le_bytes())).expect("restamped");
     };
     let (mut c, log) = servo(MID_POT, Box::new(|_, _, _| {}));
     let t = addr("torque_enable");
@@ -616,56 +667,64 @@ fn the_step_refuses_before_any_write() {
         .sim_mut()
         .servo_table_mut(0, |t| t.telemetry.common.fault_flags = 0);
 
+    // the plant unset: the belt refuses
     let d = descriptor();
-    let kp = d.field("p_kp_q88").expect("p_kp_q88");
-    let was = block_on(c.read(ID, kp.addr, 2)).expect("read");
-    let other = (u16::from_le_bytes([was[0], was[1]]) ^ 1).to_le_bytes();
-    block_on(c.write(ID, kp.addr, &other)).expect("a covered field moved");
-    refused(
-        &mut c,
-        &log,
-        "the live set is not the one installed and stamped",
-    );
-    block_on(c.write(ID, kp.addr, &was)).expect("put back");
-
-    // the plant unset: the stamp still matches, the data state refuses
-    let ke = d.field("recip_ke_q").expect("recip_ke_q");
+    let ke = d.field("recip_ke_q610").expect("recip_ke_q610");
     let ke_was = block_on(c.read(ID, ke.addr, 2)).expect("read");
     block_on(c.write(ID, ke.addr, &[0, 0])).expect("Ke unset");
-    restamp(&mut c);
-    refused(&mut c, &log, "refuses the closed loops");
+    refused(&mut c, &log, "recip_ke_q610 0, unset");
     block_on(c.write(ID, ke.addr, &ke_was)).expect("put back");
-    restamp(&mut c);
-
-    // the low soft limit out to the stop: nothing bounds a leg in flight
-    let lo = d.field("pos_min_soft_counts").expect("soft");
-    let soft_was = block_on(c.read(ID, lo.addr, 2)).expect("read");
-    block_on(c.write(ID, lo.addr, &100u16.to_le_bytes())).expect("soft limit moved");
-    restamp(&mut c);
-    refused(&mut c, &log, "counts inside the stops");
-    block_on(c.write(ID, lo.addr, &soft_was)).expect("put back");
-    restamp(&mut c);
 
     let lin = c.pipe_mut().lin.clone().expect("lin");
     c.pipe_mut().move_to(lin.counts(330));
     refused(&mut c, &log, "turn the horn toward the middle");
 }
 
-/// The travel from a run folder's stops result: an accepted one that
-/// agrees with the set is the travel, said; one not accepted, or another
-/// servo's, is refused with nothing written.
+/// Soft limits on the physical stops, and 0 / 0, off: a servo's normal
+/// state, so the step plans and runs on its own bound, 100 counts inside
+/// the stops, and is accepted.
 #[test]
-fn a_stops_result_is_the_travel_where_it_agrees_with_the_set() {
+fn soft_limits_on_the_stops_or_off_cruise() {
+    let d = descriptor();
+    let lo = d.field("pos_min_soft_counts").expect("soft");
+    let phys = d.field("pos_min_phys_counts").expect("phys");
+    for on_stops in [true, false] {
+        let (mut c, log) = servo(MID_POT, Box::new(|_, _, _| {}));
+        let soft = if on_stops {
+            block_on(c.read(ID, phys.addr, 8)).expect("stops")
+        } else {
+            vec![0; 8]
+        };
+        block_on(c.write(ID, lo.addr, &soft)).expect("soft limits moved");
+        log.borrow_mut().clear();
+        let mut sink = MemSink::default();
+        let v = run(&mut c, &AtomicBool::new(false), &mut sink).expect("starts");
+        assert_eq!(
+            v.ended.way,
+            Way::Done,
+            "on the stops {on_stops}: {:?}",
+            v.ended.why
+        );
+        ended_torque_off(&mut c, &v, &log);
+    }
+}
+
+/// The travel from a run folder's table result: its pins, where accepted
+/// and agreeing with the set, are the travel, said; one not accepted, or
+/// another servo's, is refused with nothing written. The stops step's
+/// pressed seats are never the travel.
+#[test]
+fn a_table_result_is_the_travel_where_it_agrees_with_the_set() {
     let stops = |lo: f64, hi: f64, verdict: &str| {
-        json!({"step": "stops", "verdict": verdict,
-               "stops": {"low": {"median_counts": lo}, "high": {"median_counts": hi}}})
+        json!({"step": "table", "verdict": verdict,
+               "stops": {"low": {"pin_raw": lo}, "high": {"pin_raw": hi}}})
     };
     let (mut c, log) = servo(MID_POT, Box::new(|_, _, _| {}));
     for (doc, word) in [
         (stops(107.0, 3729.75, "refused"), "is refused, not accepted"),
         (
             stops(600.0, 3000.0, "accepted"),
-            "another servo's or an older seat's",
+            "another servo's or an older table's",
         ),
     ] {
         log.borrow_mut().clear();
@@ -678,11 +737,11 @@ fn a_stops_result_is_the_travel_where_it_agrees_with_the_set() {
         assert!(writes(&log).iter().all(|(a, _, _)| *a == page));
     }
     let mut sink = MemSink::default();
-    let doc = stops(107.0, 3729.75, "accepted");
+    let doc = stops(96.0, 3744.0, "accepted");
     let v = run_with(&mut c, &AtomicBool::new(false), &mut sink, Some(&doc)).expect("starts");
     assert_eq!(v.ended.way, Way::Done, "{}", said(&v));
     let r = result(&sink);
-    assert_eq!(r["travel"]["from"], "the stops step's stops");
+    assert_eq!(r["travel"]["from"], "the table step's pins");
 }
 
 /// A fault latched under the first leg: the loop is not trusted, so the
@@ -703,7 +762,7 @@ fn a_fault_in_a_leg_ends_torque_off_where_it_is() {
     assert_eq!(v.ended.way, Way::Error, "{:?}", v.ended.why);
     let why = v.ended.why.clone().unwrap_or_default();
     assert!(
-        why.contains("a fault latched on the 302 counts/s leg 1 up"),
+        why.contains("a fault latched on the 322 counts/s leg 1 up"),
         "{why}"
     );
     let text = said(&v);
@@ -823,13 +882,13 @@ fn a_gap_over_the_plan_ends_the_speed() {
     let v = run(&mut c, &AtomicBool::new(false), &mut sink).expect("starts");
     let text = said(&v);
     assert!(
-        text.contains("the 302 counts/s speed ends after 1 legs: the host took"),
+        text.contains("the 322 counts/s speed ends after 1 legs: the host took"),
         "{text}"
     );
     let r = result(&sink);
     let cut = &r["plan"]["cut_short"];
     assert_eq!(cut.as_array().map(Vec::len), Some(1), "{cut}");
-    assert_eq!(cut[0]["speed_cps"], 302.0);
+    assert_eq!(cut[0]["speed_cps"], 322.0);
     let legs = r["legs"].as_array().expect("legs");
     assert_eq!(legs.len(), 1 + 3 * 2 * LEGS_EACH);
     ended_torque_off(&mut c, &v, &log);

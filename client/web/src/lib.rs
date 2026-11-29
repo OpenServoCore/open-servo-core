@@ -9,6 +9,10 @@
 //! hardware. It lives behind the `fake` feature, on by default so the
 //! shipped package carries it; each servo's UID is derived from its id, so
 //! the same roster always discovers the same UIDs.
+//!
+//! The identification's inputs (`inputs`) are osc-ident-inputs' own types
+//! and rules: `validateProfile`, `validatePolicy`, `resolvePreview` and
+//! `migrate` give the CLI's messages and values.
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod boot;
@@ -18,6 +22,7 @@ mod descriptor;
 #[cfg(feature = "fake")]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod fake;
+mod inputs;
 mod types;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod uid;
@@ -28,6 +33,7 @@ use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
 pub use client::{OscClient, request_device};
 pub use descriptor::{Descriptor, Registry};
+pub use inputs::{Migrated, Preview};
 pub use types::*;
 
 /// The osc-adapter's USB vendor id.
@@ -62,20 +68,11 @@ pub fn parse_image(bytes: &[u8]) -> Result<Ts<ImageCheck>, JsError> {
     Ok(check.into_ts()?)
 }
 
-/// The reasons set in a `data_flags` byte, most urgent first.
-#[wasm_bindgen(js_name = dataReasons)]
-pub fn data_reasons(flags: u8) -> Result<Vec<Ts<DataReason>>, JsError> {
-    Ok(osc_client::data_state::reasons(flags)
-        .into_iter()
-        .map(|r| DataReason::from(r).into_ts())
-        .collect::<Result<_, _>>()?)
-}
-
-/// A `fault_code` by name (`"data"` for a refused closed-loop enable);
+/// A `fault_code` by name (`"config"` for a refused closed-loop enable);
 /// undefined for a code this build does not know.
 #[wasm_bindgen(js_name = faultName)]
 pub fn fault_name(code: u8) -> Option<String> {
-    osc_client::data_state::fault::name(code).map(String::from)
+    osc_client::store_state::fault::name(code).map(String::from)
 }
 
 /// A `pos_lut_state` by name (`"LIVE"` while the kernel applies the table);
@@ -186,7 +183,7 @@ mod tests {
     /// offsets, signed where the descriptor says.
     #[test]
     fn tel_columns_follow_the_chunks() {
-        let d = Descriptor::parse(include_str!("../../../descriptors/osc-servo/0.1.json")).unwrap();
+        let d = Descriptor::parse(include_str!("../../../descriptors/osc-servo/0.2.json")).unwrap();
         let tick = d.field("duty_ticks").unwrap().addr;
         let vbus = d.field("vbus_counts").unwrap().addr;
         let chunks = [
@@ -199,12 +196,13 @@ mod tests {
             .into_iter()
             .map(|c| (c.name, c.offset, c.signed))
             .collect();
+        // table order: the estimates sit ahead of the tick block
         let want = [
+            ("vbus_counts", 8, false),
             ("duty_ticks", 0, true),
             ("current_trough", 2, false),
             ("i_tick_counts", 4, true),
             ("vdiff_counts", 6, true),
-            ("vbus_counts", 8, false),
         ];
         assert_eq!(cols.len(), want.len());
         for (got, (name, offset, signed)) in cols.iter().zip(want) {
@@ -248,25 +246,35 @@ mod tests {
     }
 
     #[test]
-    fn data_state_mirrors_name_text_and_verdicts() {
-        use osc_client::data_state::{self, CALIB_STALE, PLANT_UNSET, STAMP_MISMATCH, fault};
-        let s = DataState::from(data_state::DataState {
-            flags: CALIB_STALE | STAMP_MISMATCH | PLANT_UNSET,
-            fault_code: fault::DATA,
+    fn store_state_mirrors_the_bits_the_modes_and_the_refusal() {
+        use osc_client::store_state::{self, CALIB_DEFAULTS, UNSAVED, fault};
+        let s = StoreState::from(store_state::StoreState {
+            status: CALIB_DEFAULTS | UNSAVED,
+            refused: 0b1100,
+            fault_code: fault::CONFIG,
+            refused_modes: vec!["Velocity".into(), "Position".into()],
         });
-        let names: Vec<&str> = s.reasons.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["CALIB_STALE", "STAMP_MISMATCH", "PLANT_UNSET"]);
-        assert_eq!(s.fault.as_deref(), Some("data"));
-        assert!(s.message.unwrap().starts_with("closed loop refused: "));
-        assert!(s.open_loop);
-        assert!(!s.closed_loop);
-        let clean = DataState::from(data_state::DataState {
-            flags: 0,
+        assert_eq!(s.defaults, ["CALIB"]);
+        assert_eq!(s.settings, "defaults: CALIB");
+        assert!(s.unsaved);
+        assert_eq!(s.refused_modes, ["Velocity", "Position"]);
+        assert_eq!(s.fault.as_deref(), Some("config"));
+        assert_eq!(
+            s.messages,
+            [
+                store_state::REFUSED,
+                store_state::DEFAULTS,
+                store_state::NOT_SAVED
+            ]
+        );
+        let clean = StoreState::from(store_state::StoreState {
+            status: 0,
+            refused: 0,
             fault_code: fault::NONE,
+            refused_modes: Vec::new(),
         });
-        assert!(clean.reasons.is_empty());
-        assert_eq!(clean.message, None);
-        assert!(clean.closed_loop);
+        assert_eq!(clean.settings, "loaded");
+        assert!(clean.messages.is_empty());
         assert_eq!(fault_name(fault::STALL).as_deref(), Some("stall"));
         assert_eq!(fault_name(200), None);
     }

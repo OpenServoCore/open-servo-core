@@ -19,6 +19,7 @@ pub enum Mode {
 #[ct_block(hooks = crate::regions::hooks::ControlTableHookEvents)]
 pub struct ControlLifecycle {
     pub torque_enable: bool,
+    pub mode: Mode,
     /// Let the motor stall on purpose: drops the stall trip and the endstop
     /// band, and NOTHING else - the peak, rail and goal
     /// ceilings still compose. Identification pushes into a hard stop to measure R and
@@ -31,12 +32,14 @@ pub struct ControlLifecycle {
     /// longer than the lease.
     pub stall_permit: bool,
     #[ct_field(skip)]
-    pub _rsvd_mode: u16,
-    pub mode: Mode,
-    #[ct_field(skip)]
     pub _rsvd_align: u8,
     #[ct_field(le = &config::addr::loop_current::DUTY_MAX_Q15, abs)]
     pub goal_duty: i16,
+    /// Current-mode reference; magnitude cap in Velocity and Position.
+    /// Zero requests no cap in those modes. OpenLoop uses goal_duty.
+    #[ct_field(le = &config::addr::limits::CURRENT_LIMIT_COUNTS, abs)]
+    pub goal_current: i16,
+    pub goal_velocity: i32,
     /// Phys-validated, soft-clamped: garbage outside the rails rejects; an
     /// out-of-soft goal runs to the soft wall (trajectory clamp) instead of
     /// bouncing the write.
@@ -45,11 +48,6 @@ pub struct ControlLifecycle {
         &config::addr::pos_phys::POS_MAX_PHYS_COUNTS,
     ))]
     pub goal_position: i32,
-    pub goal_velocity: i32,
-    /// Current-mode reference; magnitude cap in Velocity and Position.
-    /// Zero requests no cap in those modes. OpenLoop uses goal_duty.
-    #[ct_field(le = &config::addr::limits::CURRENT_LIMIT_COUNTS, abs)]
-    pub goal_current: i16,
     /// Bus dead-man, kernel ticks (20 kHz: 20000 is one second, 65535 about
     /// 3.3 s; kernel sec 2.7). A nonzero value with torque on is a countdown
     /// that every instruction the bus dispatches to this servo reloads and
@@ -57,23 +55,26 @@ pub struct ControlLifecycle {
     /// coasts until the torque enable ack. Torque off clears the countdown;
     /// a fresh enable starts it from the field. 0 is off.
     pub bus_deadman_ticks: u16,
+    /// Room for one more drive command inside the kernel's 20 B copy.
+    #[ct_field(skip)]
+    pub _rsvd_tail: u16,
 }
 
-/// Shunt-burst request. `arm` is level, not an edge: 1 asks for a capture, 0
+/// Shunt-burst request. `burst_arm` is level, not an edge: 1 asks for a capture, 0
 /// releases the result back to Idle, so a host that dies mid-run leaves a
-/// servo that only has to be told 0. `page` selects which slice of the
-/// capture the BURST section publishes. `chans` (`burst::chans`) picks the
+/// servo that only has to be told 0. `burst_page` selects which slice of the
+/// capture the BURST section publishes. `burst_chans` (`burst::chans`) picks the
 /// extras sampled behind the shunt and their layout; latched with
-/// `duty_q15` at the arm.
+/// `burst_duty_q15` at the arm.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct ControlBurst {
     #[ct_field(le = &config::addr::loop_current::DUTY_MAX_Q15, abs)]
-    pub duty_q15: i16,
-    pub arm: u8,
-    pub page: u8,
+    pub burst_duty_q15: i16,
+    pub burst_arm: u8,
+    pub burst_page: u8,
     #[ct_field(le = crate::regions::burst::chans::ALL)]
-    pub chans: u8,
+    pub burst_chans: u8,
     #[ct_field(skip)]
     pub _rsvd_align: u8,
 }
@@ -82,12 +83,11 @@ pub struct ControlBurst {
 /// lamp for that many control ticks (20 kHz: 2000 is 100 ms, 65535 about
 /// 3.3 s) above every other lamp rule, then the field reads 0 again. The
 /// host's own time of the write is the event; the lamp follows within one
-/// main-loop pass. Sits where `boot_mode` was (now a MGMT REBOOT arg,
-/// protocol sec 9.5), so the burst block keeps its addresses.
+/// main-loop pass.
 #[repr(C)]
 #[derive(Copy, Clone, Default, Block)]
 pub struct ControlStat {
-    pub stat_flash_ticks: u16,
+    pub bench_lamp_ticks: u16,
 }
 
 /// Paged window onto the position table in RAM (`pos_lut` module).
@@ -112,17 +112,17 @@ pub struct ControlPosLut {
 
 /// TEL burst arm (protocol sec 5.6): the row's chunks of the table, then
 /// the count, so one WRITE sets the row and arms. A row is chunk 0 and,
-/// when `chunk1_len` is nonzero, chunk 1 behind it, each copied whole at
+/// when `tel_chunk1_len` is nonzero, chunk 1 behind it, each copied whole at
 /// its table layout. The chunks carry no rules: the arm admits a row
 /// (`tel::Chunks::valid`) at `tel::BAUD` only and disarms otherwise.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 #[ct_block(hooks = crate::regions::hooks::ControlTableHookEvents)]
 pub struct ControlTel {
-    pub chunk0_addr: u16,
-    pub chunk0_len: u16,
-    pub chunk1_addr: u16,
-    pub chunk1_len: u16,
+    pub tel_chunk0_addr: u16,
+    pub tel_chunk0_len: u16,
+    pub tel_chunk1_addr: u16,
+    pub tel_chunk1_len: u16,
     /// A committed nonzero write streams that many samples (one per fast
     /// tick, batched 16 per `Stream` frame), then stops and releases the
     /// line; 0 is disarmed. Composes with HOLD/COMMIT so a goal write and
@@ -135,9 +135,9 @@ pub struct ControlTel {
 
 /// The loop-margin stimulus (kernel sec 2.7): a triangle on the velocity
 /// loop's reference in Velocity mode, rising and falling at
-/// `inject_accel_q88` (Q8.8 c/s per medium period) over halves of
-/// `inject_half_periods` medium periods, so its peak is
-/// `inject_accel_q88 x inject_half_periods / 2`. It runs only while a TEL
+/// `bench_inject_accel_q88` (Q8.8 c/s per medium period) over halves of
+/// `bench_inject_half_periods` medium periods, so its peak is
+/// `bench_inject_accel_q88 x bench_inject_half_periods / 2`. It runs only while a TEL
 /// burst streams under a loaded bus dead-man with no limit flag but the
 /// permit set; 0 in either field is off. The kernel reads the slope at most
 /// [`INJECT_ACCEL_MAX_Q88`] and the half-period at most
@@ -147,8 +147,8 @@ pub struct ControlTel {
 #[repr(C)]
 #[derive(Copy, Clone, Default, Block)]
 pub struct ControlInject {
-    pub inject_accel_q88: u16,
-    pub inject_half_periods: u16,
+    pub bench_inject_accel_q88: u16,
+    pub bench_inject_half_periods: u16,
 }
 
 /// The ceilings the kernel reads the two fields at: the triangle's peak,
@@ -166,15 +166,13 @@ pub const INJECT_ACCEL_MAX_Q88: u16 = 0x7FFF;
 )]
 pub struct ControlRegs {
     pub lifecycle: ControlLifecycle,
-    pub stat: ControlStat,
-    pub burst: ControlBurst,
     pub pos_lut: ControlPosLut,
-    #[ct_section(skip)]
-    pub _rsvd_ident: [u8; 2],
     pub tel: ControlTel,
+    pub burst: ControlBurst,
+    pub stat: ControlStat,
     pub inject: ControlInject,
     #[ct_section(skip)]
-    pub _rsvd_tail: [u8; 16],
+    pub _rsvd_tail: [u8; 18],
 }
 
 #[cfg(test)]

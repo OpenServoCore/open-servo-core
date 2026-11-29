@@ -14,15 +14,13 @@ use osc_client::boot::{
 use osc_client::calib::GearClass;
 use osc_client::common::{Health, Identity};
 use osc_client::cyclic::{Cycle, Group, Telemetry};
-use osc_client::data_state::{
-    self, CALIB_VIRGIN, CONFIG_VIRGIN, PLANT_UNSET, Reason, STAMP_MISMATCH, fault,
-};
-use osc_client::descriptor::{Descriptor, Kind, Value, encode};
+use osc_client::descriptor::{Descriptor, Value, encode};
 use osc_client::fake::{FakePipe, TelSample, TelemetryTick, Therm, heat_tau_s, seed};
 use osc_client::mgmt::{Found, Uid};
 use osc_client::pipe::{Pipe, PipeError};
 use osc_client::pos_lut::{self, INTERVALS, LutError, PosLut};
 use osc_client::session::{EngineCommand, LinkInfo, Record, Session};
+use osc_client::store_state::{self, CALIB_DEFAULTS, CONFIG_DEFAULTS, UNSAVED, fault};
 use osc_client::{
     BaudRate, BusMode, Error, Id, Inst, LinkError, Opcode, Outcome, RejectReason, ResultCode,
     StreamReply, TbExpect,
@@ -33,33 +31,30 @@ use osc_protocol::table;
 use osc_protocol::tel::{Chunk, Chunks};
 use osc_protocol::wire::{DEFAULT_RESPONSE_DEADLINE_US, UID_LEN};
 use osc_servo_core::estimator::thermal::{UNSET_CC, flag};
-use osc_servo_core::regions::config::addr::limits::{CURRENT_LIMIT_COUNTS, THERMAL_TAU_S};
-use osc_servo_core::regions::telemetry::addr::estimates::{I_LIM_COUNTS, T_WINDING_CC};
-use osc_servo_core::regions::telemetry_ext::addr::therm::{T_NTC_CC, THERM_FLAGS};
+use osc_servo_core::regions::calib::addr::current_sense::SHUNT_R_MOHM;
+use osc_servo_core::regions::calib::addr::kinematics::{ANGLE_MAX_CDEG, GEAR_RATIO_CENTI};
+use osc_servo_core::regions::calib::addr::pot::RAW_MAX;
+use osc_servo_core::regions::config::addr::limits::CURRENT_LIMIT_COUNTS;
+use osc_servo_core::regions::config::addr::loop_position::{SPEED_CEILING_CPS, VELOCITY_LIMIT_CPS};
+use osc_servo_core::regions::config::addr::pos_soft::POS_MAX_SOFT_COUNTS;
+use osc_servo_core::regions::config::addr::thermal::THERMAL_TAU_S;
+use osc_servo_core::regions::control::addr::lifecycle::GOAL_VELOCITY;
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::telemetry::addr::estimates::{
+    I_LIM_COUNTS, T_WINDING_CC, VBUS_COUNTS,
+};
+use osc_servo_core::regions::telemetry::addr::estimates::{T_NTC_CC, THERM_FLAGS};
+use osc_servo_core::regions::telemetry::addr::tick::DUTY_TICKS as TICK;
 
-/// V006 map fact used by read/write round trips (control.lifecycle
-/// goal_velocity); the common block is the only protocol-fixed address space.
-const GOAL_VELOCITY: u16 = 396;
 /// Slot 0 of the profile region (protocol sec 5.2 pin).
-const PROFILE_SLOT0: u16 = 0x280;
-/// V006 map facts: config.loop_position.speed_ceiling_cps with the move
-/// speed `velocity_limit_cps` behind it, and the move speed the factory
-/// state comes back with: 0, the ceiling.
-const SPEED_CEILING_CPS: u16 = 68;
-const VELOCITY_LIMIT_CPS: u16 = 70;
+const PROFILE_SLOT0: u16 = table::PROFILE_START;
+/// The move speed the factory state comes back with: 0, the ceiling.
 const FACTORY_VELOCITY_LIMIT_CPS: u16 = 0;
-
-/// V006 map facts the seeded calibration lands in: calib.pot.raw_max,
-/// calib.kinematics.angle_max_cdeg and .gear_ratio_centi, the RO board fact
-/// calib.sense.shunt_r_mohm, and config.pos_soft.pos_max_soft_counts.
-const RAW_MAX: u16 = 166;
-const ANGLE_MAX_CDEG: u16 = 170;
-const GEAR_RATIO_CENTI: u16 = 172;
-const SHUNT_R_MOHM: u16 = 176;
-const POS_MAX_SOFT_COUNTS: u16 = 44;
-/// The soft limit a wiped store boots: the board default travel, the pot's
-/// full 12-bit span.
-const DEFAULT_POS_MAX_SOFT_COUNTS: i32 = 4095;
+// One write lands the ceiling and the move speed behind it.
+const _: () = assert!(VELOCITY_LIMIT_CPS == SPEED_CEILING_CPS + 2);
+/// The soft limit a wiped store boots: 0, with the other at 0 off, so the
+/// physical stops are the travel.
+const DEFAULT_POS_MAX_SOFT_COUNTS: i32 = 0;
 
 /// Span word encoding, protocol sec 5.2: `[addr:10][count:6]`.
 const fn span_word(addr: u16, count: u16) -> u16 {
@@ -219,6 +214,106 @@ fn absent_servo_times_out() {
     }
 }
 
+fn host_frames(c: &mut Client<FakePipe>) -> usize {
+    c.pipe_mut()
+        .take_frames()
+        .iter()
+        .filter(|f| matches!(f.from, Source::Host))
+        .count()
+}
+
+/// A READ or a WRITE lost once goes again and lands; the take counts it
+/// and restarts.
+#[test]
+fn a_read_or_a_write_lost_once_is_sent_once_more() {
+    let id = Id::new(5);
+    let mut c = fleet(&[5]);
+    c.set_resend(true);
+    c.pipe_mut().take_frames();
+    c.pipe_mut().lose_next(1);
+    c.write(id, GOAL_VELOCITY, &[7, 0, 0, 0]).expect("write");
+    assert_eq!(host_frames(&mut c), 2, "the write and its resend");
+    assert_eq!(c.take_resent(), 1);
+    c.pipe_mut().lose_next(1);
+    assert_eq!(read_u16(&mut c, id, GOAL_VELOCITY), 7);
+    assert_eq!(host_frames(&mut c), 2, "the read and its resend");
+    assert_eq!(c.take_resent(), 1);
+    assert_eq!(c.take_resent(), 0, "the take restarts the count");
+}
+
+/// Two losses in a row time out as one did before; with resend off, one
+/// does.
+#[test]
+fn a_second_loss_in_a_row_or_resend_off_times_out() {
+    let id = Id::new(5);
+    let mut c = fleet(&[5]);
+    c.set_resend(true);
+    c.pipe_mut().lose_next(2);
+    assert_eq!(
+        c.read(id, GOAL_VELOCITY, 2),
+        Err(Error::Timeout { slot: 0 })
+    );
+    assert_eq!(c.take_resent(), 1);
+    c.set_resend(false);
+    c.pipe_mut().take_frames();
+    c.pipe_mut().lose_next(1);
+    assert_eq!(
+        c.write(id, GOAL_VELOCITY, &[1, 0, 0, 0]),
+        Err(Error::Timeout { slot: 0 })
+    );
+    assert_eq!(host_frames(&mut c), 1);
+    assert_eq!(c.take_resent(), 0);
+}
+
+/// What acts on each receipt or moves the servo after its reply goes on
+/// the wire once, lost or not: SAVE, REBOOT, FACTORY, PING, a write over
+/// `id` or `baud_rate_idx`, and the WRITE that carries a TEL burst.
+#[test]
+fn a_command_or_a_move_is_never_sent_again() {
+    let id = Id::new(5);
+    let mut c = fleet(&[5]);
+    c.set_resend(true);
+    let idx = BaudRate::B1000000.as_idx();
+    type Once = fn(&mut Client<FakePipe>, Id, u8) -> Result<(), Error>;
+    let once: [(&str, Once); 7] = [
+        ("save", |c, id, _| c.save(id)),
+        ("reboot", |c, id, _| c.reboot(id)),
+        ("factory", |c, id, _| c.factory(id)),
+        ("ping", |c, id, _| c.ping(id).map(|_| ())),
+        ("baud_rate_idx", |c, id, idx| {
+            c.write(id, table::BAUD_RATE_IDX, &[idx])
+        }),
+        ("id and baud_rate_idx", |c, id, idx| {
+            c.write(id, table::ID, &[id.as_byte(), idx])
+        }),
+        ("the TEL carrier", |c, id, _| {
+            let mut p = [0u8; 8];
+            let n = osc_protocol::build::write(&mut p, GOAL_VELOCITY, &[0; 4]).expect("fits");
+            let inst = Inst::instruction(Opcode::Write, 0);
+            match c
+                .exchange_stream(id, inst, &p[..n], Duration::from_millis(5))?
+                .outcome
+            {
+                Outcome::Timeout { slot } => Err(Error::Timeout { slot }),
+                _ => Ok(()),
+            }
+        }),
+    ];
+    for (what, send) in once {
+        c.pipe_mut().take_frames();
+        c.pipe_mut().lose_next(1);
+        assert_eq!(
+            send(&mut c, id, idx),
+            Err(Error::Timeout { slot: 0 }),
+            "{what}"
+        );
+        assert_eq!(host_frames(&mut c), 1, "{what}: one frame on the wire");
+        assert_eq!(c.take_resent(), 0, "{what}");
+    }
+    c.ping(id)
+        .expect("the servo still answers on its id and rate");
+}
+
 #[test]
 fn invalid_id_rejects_before_the_wire() {
     let mut c = fleet(&[5]);
@@ -276,7 +371,7 @@ fn discover_walks_out_every_uid_with_its_id() {
     assert_eq!(found, want);
 }
 
-/// `osc discover`'s sweep: a walk that found the fleet leaves nothing behind
+/// `osc-bus discover`'s sweep: a walk that found the fleet leaves nothing behind
 /// that the next rate's baud switch or walk trips over.
 #[test]
 fn discover_sweeps_every_rate_past_the_one_that_answers() {
@@ -421,7 +516,7 @@ fn factory_wipes_the_seeded_calibration_like_hardware() {
     assert_eq!(
         read_i32(&mut c, id, POS_MAX_SOFT_COUNTS),
         DEFAULT_POS_MAX_SOFT_COUNTS,
-        "the travel limits fall back to board defaults"
+        "the soft limits fall back to off"
     );
     assert_eq!(
         read_u16(&mut c, id, SHUNT_R_MOHM),
@@ -1158,9 +1253,9 @@ fn reconnect_returns_the_bus_to_osc() {
 fn identity_decodes_the_config_front() {
     let mut c = fleet(&[5]);
     let fw = c.pipe_mut().sim_mut().servo_table_mut(0, |t| {
-        t.config.common.hardware_revision = 3;
-        t.config.common.capability_flags = 0x8000_0001;
-        t.config.common.firmware_version
+        t.identity.common.hardware_revision = 3;
+        t.identity.common.capability_flags = 0x8000_0001;
+        t.identity.common.firmware_version
     });
     let got = c.identity(Id::new(5)).expect("identity");
     assert_eq!(
@@ -1190,7 +1285,7 @@ fn health_reads_the_telemetry_front_and_tracks_dirty() {
         got,
         Health {
             fault_flags: 0x04,
-            config_dirty: false,
+            unsaved: false,
             trim_steps: -3,
             crc_fail_count: 7,
             framing_drop_count: 9,
@@ -1202,7 +1297,7 @@ fn health_reads_the_telemetry_front_and_tracks_dirty() {
         &60u16.to_le_bytes(),
     )
     .expect("config write");
-    assert!(c.health(Id::new(5)).expect("health").config_dirty);
+    assert!(c.health(Id::new(5)).expect("health").unsaved);
 }
 
 #[test]
@@ -1227,6 +1322,8 @@ fn deadline_sync_writes_a_differing_servo_once() {
     c.pipe_mut()
         .sim_mut()
         .servo_table_mut(0, |t| t.config.common.response_deadline_us = 400);
+    // the session knows the servo's layout already
+    c.ping(Id::new(5)).expect("ping");
     let before = c.pipe_mut().sim_mut().dispatched(0);
     let rewritten = c
         .sync_response_deadline(&[Id::new(5)], DEFAULT_RESPONSE_DEADLINE_US)
@@ -1241,12 +1338,14 @@ fn deadline_sync_writes_a_differing_servo_once() {
         read_u16(&mut c, Id::new(5), table::RESPONSE_DEADLINE_US),
         DEFAULT_RESPONSE_DEADLINE_US
     );
-    assert!(c.health(Id::new(5)).expect("health").config_dirty);
+    assert!(c.health(Id::new(5)).expect("health").unsaved);
 }
 
 #[test]
 fn deadline_sync_leaves_a_matching_servo_clean() {
     let mut c = fleet(&[5]);
+    // the session knows the servo's layout already
+    c.ping(Id::new(5)).expect("ping");
     let before = c.pipe_mut().sim_mut().dispatched(0);
     let rewritten = c
         .sync_response_deadline(&[Id::new(5)], DEFAULT_RESPONSE_DEADLINE_US)
@@ -1257,7 +1356,7 @@ fn deadline_sync_leaves_a_matching_servo_clean() {
         1,
         "the READ only"
     );
-    assert!(!c.health(Id::new(5)).expect("health").config_dirty);
+    assert!(!c.health(Id::new(5)).expect("health").unsaved);
 }
 
 #[test]
@@ -1278,15 +1377,88 @@ fn deadline_sync_sets_the_engine_mirror_with_no_servo_listed() {
     assert!(timeout_us(&mut c) >= STRETCHED_US as u64);
 }
 
-// --- data state and the plant stamp ---
+/// Against a servo of another table layout (a 0.1 servo for this 0.2
+/// host), every protocol block call returns the update error after one
+/// PING, and a fleet baud move refuses the lot: the wire carries PINGs and
+/// identity reads only, and every servo still answers at the old rate.
+#[test]
+fn a_servo_of_another_minor_gets_no_block_read() {
+    use osc_protocol::version::pack_version;
+    let (new, old) = (Id::new(6), Id::new(5));
+    let mut c = fleet(&[5, 6]);
+    let fw = pack_version(0, 1, 2);
+    c.pipe_mut()
+        .sim_mut()
+        .servo_table_mut(0, |t| t.identity.common.firmware_version = fw);
+    let d = Descriptor::parse(DESCRIPTOR).expect("descriptor");
+    c.pipe_mut().take_frames();
+    let other = |r: Result<(), Error>| matches!(r, Err(Error::Layout { fw: f }) if f == fw);
+    assert!(other(c.health(old).map(drop)), "health");
+    assert!(other(c.clear_counters(old)), "clear_counters");
+    assert!(other(c.store_state(old, &d).map(drop)), "store_state");
+    assert!(
+        other(
+            c.sync_response_deadline(&[old], DEFAULT_RESPONSE_DEADLINE_US)
+                .map(drop)
+        ),
+        "sync_response_deadline"
+    );
+    assert!(
+        other(c.set_baud(&[new, old], BaudRate::B3000000).map(drop)),
+        "set_baud"
+    );
+    assert!(
+        other(c.cal_verify(&[old], 2, 100, 4).map(drop)),
+        "cal_verify"
+    );
+    assert_eq!(c.identity(old).expect("identity").fw, fw);
+    let frames = c.pipe_mut().take_frames();
+    let sent: Vec<(u8, Option<Opcode>, u16, u16)> = frames
+        .iter()
+        .filter(|f| matches!(f.from, Source::Host))
+        .map(|f| {
+            let b = &f.bytes;
+            let u16_at = |i: usize| {
+                b.get(i..i + 2)
+                    .map_or(0, |w| u16::from_le_bytes([w[0], w[1]]))
+            };
+            (b[1], Inst(b[3]).opcode(), u16_at(4), u16_at(6))
+        })
+        .collect();
+    let pings = |id: Id| {
+        sent.iter()
+            .filter(|s| s.0 == id.as_byte() && s.1 == Some(Opcode::Ping))
+            .count()
+    };
+    assert_eq!((pings(old), pings(new)), (1, 1), "one PING an id: {sent:?}");
+    for (id, op, addr, count) in &sent {
+        match op {
+            Some(Opcode::Ping) => {}
+            Some(Opcode::Read) => assert!(
+                addr + count <= table::IDENTITY_END,
+                "id {id} read {addr:#05x}+{count}"
+            ),
+            other => panic!("id {id} was sent {other:?}"),
+        }
+    }
+    // nothing moved: both still answer at 1M
+    assert!(c.ping(new).is_ok());
+    assert!(c.ping(old).is_ok());
+    assert!(c.health(new).is_ok(), "a servo of this layout is served");
+}
 
-/// The checked-in descriptor: the stamp recipe and the register names the
-/// data-state helpers resolve.
-const DESCRIPTOR: &str = include_str!("../../descriptors/osc-servo/0.1.json");
-/// The kernel's latched data fault (`kernel/phases/loops/faults.rs` BIT_DATA).
-const BIT_DATA: u8 = 1 << 6;
-/// A never-saved, never-identified servo.
-const FRESH: u8 = CONFIG_VIRGIN | CALIB_VIRGIN | STAMP_MISMATCH | PLANT_UNSET;
+// --- stored state, refused modes and the unsaved bit ---
+
+/// The checked-in descriptor: the register names the stored-state helpers
+/// resolve.
+const DESCRIPTOR: &str = include_str!("../../descriptors/osc-servo/0.2.json");
+/// The kernel's latched config fault (`kernel/phases/loops/faults.rs` BIT_CONFIG).
+const BIT_CONFIG: u8 = 1 << 6;
+/// A never-saved servo: both images on their defaults.
+const FRESH: u8 = CONFIG_DEFAULTS | CALIB_DEFAULTS;
+/// Current, Velocity and Position: what a servo with Ke, the cap and the
+/// ceiling unset refuses.
+const CLOSED: u8 = 0b1110;
 
 fn descriptor() -> Descriptor {
     Descriptor::parse(DESCRIPTOR).expect("descriptor parses")
@@ -1301,39 +1473,45 @@ fn write_field(c: &mut Client<FakePipe>, id: Id, d: &Descriptor, name: &str, v: 
         .unwrap_or_else(|e| panic!("{name}: {e}"));
 }
 
-fn firmware_stamp(c: &mut Client<FakePipe>) -> u16 {
-    c.pipe_mut()
-        .sim_mut()
-        .servo_table(0, |t| osc_servo_core::stamp::compute(t, None))
+fn unsaved(c: &mut Client<FakePipe>, id: Id) -> bool {
+    c.health(id).expect("health").unsaved
+}
+
+/// The checked-in descriptor carries no stamp: no recipe block, no
+/// `plant_stamp` register.
+#[test]
+fn the_descriptor_carries_no_plant_stamp() {
+    let v: serde_json::Value = serde_json::from_str(DESCRIPTOR).expect("json");
+    assert!(v.get("stamp").is_none());
+    assert!(descriptor().field("plant_stamp").is_none());
 }
 
 #[test]
-fn seeded_servo_boots_identified_and_stamped() {
+fn seeded_servo_boots_identified_and_saved() {
     let d = descriptor();
     let mut pipe = FakePipe::new(BaudRate::B1000000, &[1]);
     pipe.seed_calibrated(0);
     let mut c = Client::connect(pipe).expect("connect");
     let id = Id::new(1);
 
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!((s.flags, s.fault_code), (0, fault::NONE));
-    assert_eq!(s.message(), None);
-    let v = c.stamp_verdict(id, &d).expect("verdict");
-    assert!(v.matches(), "{v:?}");
-    assert_eq!(v.stored, firmware_stamp(&mut c));
-    assert!(data_state::allows(s.flags, true));
+    let s = c.store_state(id, &d).expect("store state");
+    assert_eq!((s.status, s.refused, s.fault_code), (0, 0, fault::NONE));
+    assert!(s.messages().is_empty());
+    assert_eq!(
+        (s.settings(), s.refused_said()),
+        ("loaded".into(), "none".into())
+    );
+    assert!(!unsaved(&mut c, id));
 
     c.reboot(id).expect("reboot");
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
+    assert_eq!(c.store_state(id, &d).expect("store state").status, 0);
 
     c.factory(id).expect("factory");
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(s.flags, FRESH, "a wiped store boots factory-fresh");
-    assert_eq!(s.reasons()[0], Reason::ConfigVirgin);
-    assert_eq!(
-        c.stamp_verdict(id, &d).expect("verdict").stored,
-        osc_client::stamp::UNSTAMPED
-    );
+    let s = c.store_state(id, &d).expect("store state");
+    assert_eq!(s.status, FRESH, "a wiped store boots factory-fresh");
+    assert_eq!(s.settings(), "defaults: CONFIG, CALIB");
+    assert_eq!(s.refused, CLOSED);
+    assert_eq!(s.refused_modes, ["Current", "Velocity", "Position"]);
 }
 
 /// Board data alone leaves the servo factory-fresh: the GUI's virgin
@@ -1344,116 +1522,35 @@ fn board_seed_alone_is_factory_fresh() {
     let mut pipe = FakePipe::new(BaudRate::B1000000, &[1]);
     pipe.seed_board(0);
     let mut c = Client::connect(pipe).expect("connect");
-    let s = c.data_state(Id::new(1), &d).expect("data state");
-    assert_eq!(s.flags, FRESH);
+    let s = c.store_state(Id::new(1), &d).expect("store state");
+    assert_eq!((s.status, s.refused), (FRESH, CLOSED));
+    assert_eq!(s.messages(), [store_state::REFUSED, store_state::DEFAULTS]);
     assert_eq!(
         read_u16(&mut c, Id::new(1), SHUNT_R_MOHM),
         seed::SENSE.shunt_r_mohm
     );
 }
 
-/// The host stamp is the firmware's, byte for byte: over the seeded set,
-/// over a set written through the wire, and over tables filled with
-/// arbitrary bytes; the firmware's own checkpoint (a torque-off stamp
-/// write) is the second witness each time.
+/// The commit sequence on a factory-fresh servo, as `osc-ident save` runs
+/// it: the refused modes clear as the set lands, volatile; the set reads
+/// unsaved and the store bits stand until SAVE, which clears all three; an
+/// edit afterwards reads unsaved again and sets no store bit.
 #[test]
-fn host_stamp_is_the_firmwares_over_the_same_table() {
-    let d = descriptor();
-    let mut pipe = FakePipe::new(BaudRate::B1000000, &[1]);
-    pipe.seed_calibrated(0);
-    let mut c = Client::connect(pipe).expect("connect");
-    let id = Id::new(1);
-    let stamp = d.stamp().expect("recipe");
-    assert_eq!(stamp.covered().len(), 44);
-
-    let check = |c: &mut Client<FakePipe>, case: &str| {
-        let host = c.plant_stamp(id, &d).expect("host stamp");
-        assert_eq!(host, firmware_stamp(c), "{case}");
-        assert_eq!(c.restamp(id, &d).expect("restamp"), host);
-        let s = c.data_state(id, &d).expect("data state");
-        assert_eq!(s.flags & STAMP_MISMATCH, 0, "{case}: the checkpoint agrees");
-        host
-    };
-    let seeded = check(&mut c, "seeded");
-
-    write_field(&mut c, id, &d, "v_kp_q88", Value::Uint(700));
-    write_field(&mut c, id, &d, "recip_ke_q", Value::Uint(4321));
-    write_field(&mut c, id, &d, "drive_polarity", Value::Bool(false));
-    write_field(&mut c, id, &d, "pos_deadband_counts", Value::Uint(9));
-    write_field(&mut c, id, &d, "l1_q016", Value::Uint(12345));
-    assert_eq!(
-        c.data_state(id, &d).expect("data state").flags,
-        STAMP_MISMATCH,
-        "covered writes mark the set stale"
-    );
-    let wired = check(&mut c, "wire-written");
-    assert_ne!(wired, seeded);
-
-    // Arbitrary bytes in every covered field, past any write rule: the
-    // hash must not depend on what the values mean.
-    let mut x = 0x2545_F491u32;
-    for round in 0..4 {
-        c.pipe_mut().sim_mut().servo_table_mut(0, |t| {
-            let bytes = table_bytes(t);
-            for f in stamp.covered() {
-                for b in &mut bytes[f.addr as usize..f.end() as usize] {
-                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    *b = (x >> 24) as u8;
-                    if f.kind == Kind::Bool {
-                        *b &= 1;
-                    }
-                }
-            }
-        });
-        let table = c
-            .pipe_mut()
-            .sim_mut()
-            .servo_table_mut(0, |t| table_bytes(t).to_vec());
-        let offline = stamp.compute(0, &table, None).expect("offline");
-        let host = check(&mut c, &format!("fill round {round}"));
-        assert_eq!(host, offline, "the span read and the whole table agree");
-    }
-}
-
-/// The table as the flat byte map the firmware hashes (repr(C), padding-free
-/// by the derive's assert, every byte initialized).
-fn table_bytes(t: &mut osc_servo_core::ControlTable) -> &mut [u8] {
-    // SAFETY: see fn doc; the borrow of `t` bounds the slice, and the
-    // caller writes only int and 0/1 bool bytes.
-    unsafe {
-        std::slice::from_raw_parts_mut(
-            (t as *mut osc_servo_core::ControlTable).cast::<u8>(),
-            std::mem::size_of::<osc_servo_core::ControlTable>(),
-        )
-    }
-}
-
-/// The commit sequence on a factory-fresh servo, as `osc cal` then
-/// `osc ident write` run it: the set, the stamp, SAVE, and only then a
-/// clean data state; a covered edit afterwards shuts closed loop until a
-/// restamp.
-#[test]
-fn virgin_servo_commit_sequence_then_a_covered_edit_refuses_closed_loop() {
+fn virgin_servo_commit_sequence_reads_unsaved_until_save() {
     let d = descriptor();
     let mut pipe = FakePipe::new(BaudRate::B1000000, &[1]);
     pipe.seed_board(0);
     let mut c = Client::connect(pipe).expect("connect");
     let id = Id::new(1);
 
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(s.flags, FRESH);
-    assert!(
-        data_state::allows(s.flags, false),
-        "OpenLoop and Current run"
-    );
-    assert!(!data_state::allows(s.flags, true));
+    let s = c.store_state(id, &d).expect("store state");
+    assert_eq!((s.status, s.refused), (FRESH, CLOSED));
+    assert!(!unsaved(&mut c, id), "a boot reads saved");
 
     // cal: stops, travel, polarity, angles, gear
     for (name, v) in [
         ("pos_min_phys_counts", Value::Int(5)),
         ("pos_max_phys_counts", Value::Int(4095)),
-        ("pos_min_soft_counts", Value::Int(228)),
-        ("pos_max_soft_counts", Value::Int(3872)),
         ("raw_min", Value::Uint(5)),
         ("raw_max", Value::Uint(4095)),
         ("drive_polarity", Value::Bool(true)),
@@ -1463,84 +1560,72 @@ fn virgin_servo_commit_sequence_then_a_covered_edit_refuses_closed_loop() {
     ] {
         write_field(&mut c, id, &d, name, v);
     }
+    // the soft limits in one write: the virgin servo's 0 / 0 (off) refuses
+    // either side alone
+    let soft = d.field("pos_min_soft_counts").expect("soft");
+    c.write(
+        id,
+        soft.addr,
+        &[228i32.to_le_bytes(), 3872i32.to_le_bytes()].concat(),
+    )
+    .expect("soft limits");
     // ident write: the identified set
     for (name, v) in [
         ("r_q12", seed::R_Q12),
-        ("recip_ke_q", seed::RECIP_KE_Q),
+        ("recip_ke_q610", seed::RECIP_KE_Q610),
         ("b_i_q313", seed::B_I_Q313),
         ("fric_fc_counts", seed::FRIC_FC_COUNTS),
         ("fric_fv_q016", seed::FRIC_FV_Q016),
-        ("ke_vpc_q", seed::KE_VPC_Q),
+        ("ke_vpc_q412", seed::KE_VPC_Q412),
         ("v_kp_q88", 543),
         ("p_kp_q88", 40212),
     ] {
         write_field(&mut c, id, &d, name, Value::Uint(v as u64));
     }
-    // each covered write checkpoints: identified now, never stamped
+    let s = c.store_state(id, &d).expect("store state");
+    assert_eq!(s.status, UNSAVED | FRESH, "writes set no store bit");
     assert_eq!(
-        c.data_state(id, &d).expect("data state").flags,
-        FRESH & !PLANT_UNSET
+        s.refused_modes,
+        ["Current", "Velocity", "Position"],
+        "no limits yet"
     );
-
-    // the stamp, with torque off, is the checkpoint
-    let stamp = c.restamp(id, &d).expect("restamp");
-    assert_eq!(stamp, firmware_stamp(&mut c));
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(s.flags, CONFIG_VIRGIN | CALIB_VIRGIN);
-    assert_eq!(s.reasons(), [Reason::ConfigVirgin, Reason::CalibVirgin]);
-    assert!(
-        !data_state::allows(s.flags, true),
-        "VIRGIN clears only on SAVE"
+    for (name, v) in [("current_limit_counts", 568), ("speed_ceiling_cps", 4000)] {
+        write_field(&mut c, id, &d, name, Value::Uint(v));
+    }
+    let s = c.store_state(id, &d).expect("store state");
+    assert_eq!(s.refused, 0, "a usable set, volatile and unsaved");
+    assert_eq!(
+        s.messages(),
+        [store_state::DEFAULTS, store_state::NOT_SAVED]
     );
 
     c.save(id).expect("save");
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(s.flags, 0);
-    assert!(data_state::allows(s.flags, true));
+    let s = c.store_state(id, &d).expect("store state");
+    assert_eq!(s.status, 0, "SAVE clears the store bits and unsaved");
+    assert!(!unsaved(&mut c, id));
     c.reboot(id).expect("reboot");
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
-    assert!(c.stamp_verdict(id, &d).expect("verdict").matches());
+    assert_eq!(c.store_state(id, &d).expect("store state").status, 0);
 
-    // a gain edit: the set is no longer the stamped one
+    // a gain edit: unsaved, no store bit
     write_field(&mut c, id, &d, "v_kp_q88", Value::Uint(600));
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(s.flags, STAMP_MISMATCH);
-    assert!(!data_state::allows(s.flags, true));
-    assert!(data_state::allows(s.flags, false));
-    let v = c.stamp_verdict(id, &d).expect("verdict");
-    assert!(!v.matches());
-    assert_eq!(v.stored, stamp);
+    assert_eq!(c.store_state(id, &d).expect("store state").status, UNSAVED);
 
-    // the kernel's refusal of the next closed-loop enable, as the fault
-    // ISR publishes it (the fake adapter runs no kernel)
+    // the belt's refusal of an enable, as the fault ISR publishes it (the
+    // fake adapter runs no kernel): the operator line is the refusal's
     c.pipe_mut().sim_mut().servo_table_mut(0, |t| {
-        t.telemetry.common.fault_flags = BIT_DATA;
-        t.telemetry.mode.fault_code = fault::DATA;
+        t.telemetry.common.fault_flags = BIT_CONFIG;
+        t.telemetry.state.fault_code = fault::CONFIG;
     });
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(fault::name(s.fault_code), Some("data"));
-    assert_eq!(
-        s.message().unwrap(),
-        format!("closed loop refused: {}", Reason::StampMismatch.text())
-    );
-    assert_eq!(c.health(id).expect("health").fault_flags, BIT_DATA);
-
-    // torque on: the restamp lands unverified until torque drops
-    write_field(&mut c, id, &d, "torque_enable", Value::Bool(true));
-    c.restamp(id, &d).expect("restamp under torque");
-    assert_eq!(
-        c.data_state(id, &d).expect("data state").flags,
-        STAMP_MISMATCH
-    );
-    write_field(&mut c, id, &d, "torque_enable", Value::Bool(false));
-    c.restamp(id, &d).expect("restamp");
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
+    let s = c.store_state(id, &d).expect("store state");
+    assert_eq!(fault::name(s.fault_code), Some("config"));
+    assert_eq!(s.messages()[0], store_state::REFUSED);
+    assert_eq!(c.health(id).expect("health").fault_flags, BIT_CONFIG);
 }
 
 // --- position table ---
 
 /// The mg90-a table on the 2S session, built against stops 209/3849.
-const MG90_A_IMAGE: &str = include_str!("../../ident/testdata/lut/pos-lut-mg90-a-grid.json");
+const MG90_A_IMAGE: &str = include_str!("../testdata/lut/pos-lut-mg90-a-grid.json");
 
 fn mg90_a() -> [i16; INTERVALS] {
     let img: serde_json::Value = serde_json::from_str(MG90_A_IMAGE).expect("image parses");
@@ -1553,7 +1638,7 @@ fn mg90_a() -> [i16; INTERVALS] {
     points.try_into().expect("256 points")
 }
 
-/// A stamped servo with the mg90-a stops in place of the seeded SG90's.
+/// A saved servo with the mg90-a stops in place of the seeded SG90's.
 fn mg90_servo() -> (Descriptor, Client<FakePipe>, Id) {
     let d = descriptor();
     let mut pipe = FakePipe::new(BaudRate::B1000000, &[1]);
@@ -1562,8 +1647,8 @@ fn mg90_servo() -> (Descriptor, Client<FakePipe>, Id) {
     let id = Id::new(1);
     write_field(&mut c, id, &d, "raw_min", Value::Uint(209));
     write_field(&mut c, id, &d, "raw_max", Value::Uint(3849));
-    c.restamp(id, &d).expect("restamp");
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
+    c.save(id).expect("save");
+    assert_eq!(c.store_state(id, &d).expect("store state").status, 0);
     (d, c, id)
 }
 
@@ -1581,10 +1666,9 @@ fn servo_lut(c: &mut Client<FakePipe>) -> (u8, [i16; INTERVALS]) {
 }
 
 /// The per-servo switch: the table goes LIVE and reads back point for point,
-/// the COMMIT checkpoint marks the set stale, and the host stamp hashes the
-/// live points exactly as the firmware does, so a restamp clears it.
+/// and the servo reads unsaved until SAVE persists it.
 #[test]
-fn lut_write_goes_live_and_the_stamp_hashes_the_live_points() {
+fn lut_write_goes_live_and_reads_unsaved() {
     let (d, mut c, id) = mg90_servo();
     let points = mg90_a();
     assert_eq!(
@@ -1604,43 +1688,19 @@ fn lut_write_goes_live_and_the_stamp_hashes_the_live_points() {
         c.pos_lut_state(id, &d).expect("state"),
         pos_lut::state::LIVE
     );
+    assert!(unsaved(&mut c, id), "the table is not saved yet");
+    assert_eq!(c.store_state(id, &d).expect("store state").status, UNSAVED);
+    c.save(id).expect("save");
+    assert!(!unsaved(&mut c, id));
 
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(s.flags, STAMP_MISMATCH, "the hashed points changed");
-    assert!(!data_state::allows(s.flags, true));
-    let v = c.stamp_verdict(id, &d).expect("verdict");
-    assert!(!v.matches());
-    let firmware = c
-        .pipe_mut()
-        .sim_mut()
-        .servo_table(0, |t| osc_servo_core::stamp::compute(t, Some(&points)));
-    assert_eq!(v.computed, firmware, "the host hashes the live array");
-    assert_ne!(v.computed, firmware_stamp(&mut c), "not the identity");
-
-    let stamp = c.restamp(id, &d).expect("restamp");
-    assert_eq!(stamp, firmware);
-    let s = c.data_state(id, &d).expect("data state");
-    assert_eq!(s.flags, 0, "stamped over the live table");
-    assert!(c.stamp_verdict(id, &d).expect("verdict").matches());
-
-    // the same table again: STORE marks the set stale, COMMIT lands the
-    // same hash, so the checkpoint matches with no restamp
-    c.write_pos_lut(id, &d, &points).expect("rewrite");
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
-
-    // an all-zero table lands IDENTITY and hashes like no table
+    // an all-zero table lands IDENTITY
     c.clear_pos_lut(id, &d).expect("clear");
     let lut = c.pos_lut(id, &d).expect("read");
     assert_eq!(
         (lut.state, lut.points),
         (pos_lut::state::IDENTITY, [0; INTERVALS])
     );
-    assert_eq!(
-        c.data_state(id, &d).expect("data state").flags,
-        STAMP_MISMATCH
-    );
-    assert_eq!(c.restamp(id, &d).expect("restamp"), firmware_stamp(&mut c));
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
+    assert!(unsaved(&mut c, id));
 }
 
 #[test]
@@ -1658,11 +1718,6 @@ fn lut_write_reports_the_servos_rejects_and_refuses_under_torque() {
     assert_eq!(
         c.pos_lut_state(id, &d).expect("state"),
         pos_lut::state::REJECT_ENDS
-    );
-    assert_eq!(
-        c.data_state(id, &d).expect("data state").flags,
-        0,
-        "identity hashes as before"
     );
     let mut shape = good;
     shape[100] = shape[99] - 16;
@@ -1712,45 +1767,25 @@ fn lut_write_reports_the_servos_rejects_and_refuses_under_torque() {
 
 /// Cal moving the stops under a LIVE table: the servo validates a table
 /// only at COMMIT and at boot, so the host re-COMMITs the array in RAM and
-/// the state says whether it still fits the new stops. Either way the
-/// stamp that follows hashes what the kernel applies.
+/// the state says whether it still fits the new stops.
 #[test]
 fn lut_recommit_judges_the_live_table_against_the_new_stops() {
     let (d, mut c, id) = mg90_servo();
     let points = mg90_a();
     c.write_pos_lut(id, &d, &points).expect("write");
-    c.restamp(id, &d).expect("restamp");
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
 
     // the stops move inside the insets: the table still fits
     write_field(&mut c, id, &d, "raw_min", Value::Uint(232));
-    assert_eq!(
-        c.data_state(id, &d).expect("data state").flags,
-        STAMP_MISMATCH,
-        "a covered write"
-    );
     assert_eq!(c.recommit_pos_lut(id, &d), Ok(pos_lut::state::LIVE));
     assert_eq!(servo_lut(&mut c), (pos_lut::state::LIVE, points));
-    let live = c
-        .pipe_mut()
-        .sim_mut()
-        .servo_table(0, |t| osc_servo_core::stamp::compute(t, Some(&points)));
-    assert_eq!(c.restamp(id, &d).expect("restamp"), live);
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
 
-    // a stop into the covered span: a nonzero point lands in the low inset,
-    // the kernel runs the identity, the array stays for a rebuild to
-    // overwrite, and the stamp hashes the identity
+    // a stop into the corrected span: a nonzero point lands in the low
+    // inset, the kernel runs the identity, and the array stays for a
+    // rebuild to overwrite
     write_field(&mut c, id, &d, "raw_min", Value::Uint(600));
     assert_eq!(c.recommit_pos_lut(id, &d), Ok(pos_lut::state::REJECT_ENDS));
     assert_eq!(servo_lut(&mut c).0, pos_lut::state::REJECT_ENDS);
     assert_eq!(c.pos_lut(id, &d).expect("read").points, points);
-    assert_eq!(
-        c.data_state(id, &d).expect("data state").flags,
-        STAMP_MISMATCH
-    );
-    assert_eq!(c.restamp(id, &d).expect("restamp"), firmware_stamp(&mut c));
-    assert_eq!(c.data_state(id, &d).expect("data state").flags, 0);
 
     // torque on: refused before the wire, the state stands
     write_field(&mut c, id, &d, "torque_enable", Value::Bool(true));
@@ -1896,10 +1931,8 @@ mod wire {
         c.wire_send(&[0x01, 0x03, 0x10, 0xFF, 0xFF]).expect("send");
         c.wire_pulse_low(50).expect("pulse");
         // The pulse reads as a break at the fleet (any >=10-bit low span), so
-        // the servo parks on a phantom candidate -- instrument traffic obeys
-        // the sec 8 pacing rule like any other garble source: one starve
-        // horizon of quiet before expecting crisp turnarounds.
-        c.pause(std::time::Duration::from_millis(1));
+        // the servo parks on a phantom candidate, which the ping's own break
+        // ends (protocol sec 3.4): no quiet is owed before it.
         let ping = c.ping(Id::new(5)).expect("ping after instrument ops");
         assert!(ping.model > 0);
     }
@@ -1996,11 +2029,9 @@ mod wire {
 
 // --- TEL stream (burst carrier) ---
 
-/// V006 map facts (control.tel): the burst arm registers, the chunks right
-/// ahead of the count; the tick block's kernel fields.
-const CHUNK0_ADDR: u16 = 0x1E2;
-const TEL_COUNT: u16 = 0x1EA;
-const TICK: u16 = 0x246;
+// One write arms a burst: the chunks sit right ahead of the count.
+const _: () = assert!(TEL_COUNT == TEL_CHUNK0_ADDR + 8);
+
 /// Duty, trough, held current and differential.
 const IDENT: Chunks = Chunks::one(TICK, 8);
 const BURST_WINDOW: Duration = Duration::from_millis(50);
@@ -2011,7 +2042,7 @@ fn tel_fleet() -> Client<FakePipe> {
 }
 
 fn write_chunks(c: &mut Client<FakePipe>, chunks: Chunks) {
-    c.write(Id::new(5), CHUNK0_ADDR, &chunks.to_le_bytes())
+    c.write(Id::new(5), TEL_CHUNK0_ADDR, &chunks.to_le_bytes())
         .expect("chunks");
 }
 
@@ -2048,7 +2079,7 @@ fn tel_stream_collects_ack_frames_and_last() {
     // The line frees after LAST: an ordinary read still answers, the
     // chunks as written and the count back at 0.
     let got = c
-        .read(Id::new(5), CHUNK0_ADDR, 10)
+        .read(Id::new(5), TEL_CHUNK0_ADDR, 10)
         .expect("read after burst");
     assert_eq!(got[..8], IDENT.to_le_bytes());
     assert_eq!(got[8..], [0, 0], "the servo zeroes tel_count after LAST");
@@ -2145,7 +2176,7 @@ fn tel_stream_hold_commit_broadcast_carrier() {
     let mut c = tel_fleet();
     let mut arm = IDENT.to_le_bytes().to_vec();
     arm.extend_from_slice(&24u16.to_le_bytes());
-    c.write_hold(Id::new(5), CHUNK0_ADDR, &arm)
+    c.write_hold(Id::new(5), TEL_CHUNK0_ADDR, &arm)
         .expect("hold the arm");
     let inst = Inst::instruction(Opcode::Commit, 0);
     let reply = c
@@ -2243,7 +2274,7 @@ fn tel_frame_span(chunks: Chunks, count: u16, seq: usize) -> (u64, u64, u64, u64
 
 /// Rows of every width a burst streams, one chunk and two.
 fn row_widths() -> [Chunks; 8] {
-    let vbus = 0x266;
+    let vbus = VBUS_COUNTS;
     [
         Chunks::one(TICK, 2),
         Chunks::one(TICK, 4),

@@ -1,118 +1,30 @@
-//! `tune`: the speed gain a closed-loop check settles, from the rules'
-//! starting gain down. A try at a time: the rules to a set at the try's
-//! gain, the set installed volatile and stamped, the check. The first set
-//! the check accepts is the result; the tune never saves. A tune that ends
-//! without one reboots the servo onto its stored state.
+//! `tune` on the file system ([`osc_measure::run::tune`]): the speed gain
+//! a closed-loop check settles, into the run folder `--out`.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use osc_client::descriptor::Descriptor;
 use osc_client::pipe::Pipe;
 use osc_client::{Client, Id};
-use osc_measure::build;
-use osc_measure::install::{self, Refused, STORED};
-use osc_measure::nameplate::Nameplate;
-use osc_measure::rules::{Fail, speed_loop};
-use osc_measure::set::{self, FromRules, SetFile, file_sha1};
-use osc_measure::sink::Sink;
-use osc_measure::steps::Rig;
-use osc_measure::steps::verify::{self, Verified, VerifyInputs};
-use osc_measure::tune::{self, Next};
-use serde_json::{Value, json};
+use osc_measure::run::tune as of;
 
-use crate::files::{self, DirSink, RulesInputs};
+use crate::files::Fs;
+#[cfg(test)]
+use {
+    crate::files,
+    osc_measure::install::{self, Refused},
+    osc_measure::set::SetFile,
+    osc_measure::steps::Rig,
+    osc_measure::steps::verify::{self, Verified, VerifyInputs},
+    osc_measure::tune,
+    serde_json::{Value, json},
+};
 
-fn unix_s() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
-}
+#[cfg(test)]
+pub(crate) use osc_measure::run::tune::{Checked, set_at};
 
-/// The set the rules give at the speed gain `kp`, and the measured file it
-/// was given with: the inputs' own, `speed_kp_verified` set to `kp`.
-pub(crate) fn set_at(
-    r: &RulesInputs,
-    measured: &Value,
-    kp: f64,
-    pair: &str,
-    d: &Descriptor,
-) -> Result<(SetFile, Vec<u8>)> {
-    let mut inputs = r.inputs.clone();
-    inputs.measured.speed_kp_verified = Some(kp);
-    let mut doc = measured.clone();
-    doc["speed_kp_verified"] = kp.into();
-    let mut bytes = serde_json::to_vec_pretty(&doc)?;
-    bytes.push(b'\n');
-    let files: Vec<(String, String, String)> = r
-        .files
-        .iter()
-        .map(|(n, p, s)| {
-            if n == "measured" {
-                (
-                    n.clone(),
-                    format!("{p}, speed_kp_verified {kp}"),
-                    file_sha1(&bytes),
-                )
-            } else {
-                (n.clone(), p.clone(), s.clone())
-            }
-        })
-        .collect();
-    let (file, _) = set::from_rules(
-        &build(&inputs),
-        &FromRules {
-            pair,
-            nameplate: &inputs.nameplate,
-            counts_per_deg: inputs.measured.table.as_ref().map(|t| t.counts_per_deg),
-            table: r.table.as_ref(),
-            slots: r.slots.as_deref(),
-            files: &files,
-        },
-        d,
-    )?;
-    Ok((file, bytes))
-}
-
-/// The protection fields an install refusal names to loosen, each once.
-pub fn to_loosen(why: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for f in why
-        .split("--loosen ")
-        .skip(1)
-        .filter_map(|s| s.split_whitespace().next())
-        .map(|s| s.trim_matches('`').to_string())
-    {
-        if !out.contains(&f) {
-            out.push(f);
-        }
-    }
-    out
-}
-
-/// One try as tune.json keeps it.
-fn try_json(n: u32, kp: f64, k0: f64, file: &SetFile, rest: Value) -> Value {
-    let mut t = json!({
-        "try": n + 1,
-        "kp": kp,
-        "share_of_start": kp / k0,
-        "v_kp_q88": file.value("v_kp_q88"),
-        "set": file.hash(),
-        "set_file": format!("tries/{:02}/set.json", n + 1),
-    });
-    if let (Some(t), Value::Object(r)) = (t.as_object_mut(), rest) {
-        t.extend(r);
-    }
-    t
-}
-
-/// `tune` into the run folder `out`: the lines it prints, and whether a
-/// set was accepted. Refused with nothing written, and no folder, unless
-/// the servo is at rest with torque off, no fault, and settings this tool
-/// may write.
-#[allow(clippy::too_many_arguments)]
 pub async fn tune<P: Pipe>(
     c: &mut Client<P>,
     id: Id,
@@ -120,17 +32,21 @@ pub async fn tune<P: Pipe>(
     inputs: &Path,
     out: &Path,
     tries: u32,
-    loosen: &[String],
     stop: &AtomicBool,
 ) -> Result<(Vec<String>, bool)> {
-    let check = async |rig: &mut Rig<'_, P>, np: &Nameplate| {
-        verify::verify(rig, &VerifyInputs { nameplate: np }).await
-    };
-    tune_with(c, id, d, inputs, out, tries, loosen, stop, check).await
+    of::tune(
+        c,
+        id,
+        d,
+        &mut crate::host(&mut Fs, stop),
+        inputs,
+        out,
+        tries,
+    )
+    .await
 }
 
-/// [`tune`] with the closed-loop check `check`: the simulated servo runs
-/// no loop, so its tests script the check's verdicts.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn tune_with<P: Pipe, F>(
     c: &mut Client<P>,
@@ -139,295 +55,23 @@ async fn tune_with<P: Pipe, F>(
     inputs: &Path,
     out: &Path,
     tries: u32,
-    loosen: &[String],
     stop: &AtomicBool,
-    mut check: F,
+    check: F,
 ) -> Result<(Vec<String>, bool)>
 where
-    F: AsyncFnMut(&mut Rig<'_, P>, &Nameplate) -> Result<Verified, Refused>,
+    F: AsyncFnMut(&mut Rig<'_, P>, &VerifyInputs<'_>) -> Result<Verified, Refused>,
 {
-    if tries == 0 {
-        bail!("--tries is at least 1");
-    }
-    let r = files::rules_inputs(inputs, None, None)?;
-    let measured: Value = serde_json::from_slice(&files::read(&inputs.join("measured.json"))?)
-        .context("parsing measured.json")?;
-    let pair = format!("{}__{}", r.inputs.nameplate.name, r.inputs.board.name);
-    let no_gain = |e: Fail| {
-        let why = match e {
-            Fail::Missing(m) => format!("it reads {}, which is not there", m.input),
-            Fail::Refused(r) => r.why,
-        };
-        anyhow::anyhow!(
-            "the rules give no starting speed gain on {}: {why}",
-            inputs.display()
-        )
-    };
-    let k0 = speed_loop::starting_gain(&r.inputs).map_err(no_gain)?;
-    let nominal = speed_loop::nominal_starting_gain(&r.inputs).map_err(no_gain)?;
-    let (first, _) = set_at(&r, &measured, k0, &pair, d)
-        .with_context(|| format!("the rules on {} at the starting gain", inputs.display()))?;
-    if out.exists() {
-        bail!("{} exists: a tune runs into a new folder", out.display());
-    }
-    let (_, state) = verify::admit(c, id, d)
-        .await
-        .map_err(|e| anyhow::anyhow!("refused before any write: {e}"))?;
-    install::writable_now(&state).map_err(|e| anyhow::anyhow!("refused before any write: {e}"))?;
-    let points = r.table.as_ref().map(|t| &t.points);
-    if let Err(e) = install::gate(&first, &state, d, points, loosen) {
-        let fields = to_loosen(&e.0);
-        if fields.is_empty() {
-            bail!("{e}");
-        }
-        bail!(
-            "{e}\nthe tune's sets protect less than the servo on {}: add `--loosen {}` to the tune to take that",
-            fields.join(", "),
-            fields.join(" ")
-        );
-    }
-
-    let root = out.to_path_buf();
-    let mut sink = DirSink { root: root.clone() };
-    let q88 = |k: f64| (k * 256.0).round();
-    let mut lines = vec![format!(
-        "starting gain: {k0:.4} (v_kp_q88 {}), the lowest of the rules' starting gain over the ends of its inputs' bands, the nominal {nominal:.4} ({}); the rules hold a verified gain under the starting gain at every end of the bands",
-        q88(k0),
-        q88(nominal)
-    )];
-    let mut steps = Vec::new();
-    let stored = install::backup(c, id, d, &mut sink, &mut steps)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    lines.extend(steps.iter().map(ToString::to_string));
-    let started = unix_s();
-    let np = &r.inputs.nameplate;
-    let mut kept = Vec::new();
-    let mut accepted: Option<(u32, f64, SetFile)> = None;
-    let mut last: Option<(u32, String)> = None;
-    let mut ended = format!("no try of {tries} was accepted, each refused on its scores");
-    for n in 0..tries {
-        if stop.load(Ordering::SeqCst) {
-            ended = "interrupted between tries".into();
-            break;
-        }
-        let kp = tune::gain(k0, n);
-        let dir = format!("tries/{:02}", n + 1);
-        let prepared = set_at(&r, &measured, kp, &pair, d).and_then(|(file, bytes)| {
-            sink.write(&format!("{dir}/measured.json"), &bytes)?;
-            sink.write(&format!("{dir}/set.json"), file.render().as_bytes())?;
-            Ok(file)
-        });
-        let file = match prepared {
-            Ok(f) => f,
-            Err(e) => {
-                ended = format!("try {}: {e:#}", n + 1);
-                break;
-            }
-        };
-        let head = format!(
-            "try {}: kp {kp:.4} (v_kp_q88 {}, {:.0}% of the starting gain), set {}",
-            n + 1,
-            file.value("v_kp_q88")
-                .map_or("none".into(), Value::to_string),
-            100.0 * kp / k0,
-            &file.hash()[..12]
-        );
-        let mut isteps = Vec::new();
-        if let Err(e) = install::install(c, id, d, &file, points, loosen, &mut isteps).await {
-            let fields = to_loosen(&e.0);
-            ended = if fields.is_empty() {
-                format!("the install refused: {e}")
-            } else {
-                format!(
-                    "the set would protect less than the servo on {}: add `--loosen {}` to the tune to take that",
-                    fields.join(", "),
-                    fields.join(" ")
-                )
-            };
-            lines.push(format!("{head}: the install refused; {ended}"));
-            kept.push(try_json(
-                n,
-                kp,
-                k0,
-                &file,
-                json!({"install": format!("refused: {e}"), "loosen": fields, "next": "stop"}),
-            ));
-            if !isteps.is_empty() {
-                last = Some((n, file.hash().to_string()));
-            }
-            break;
-        }
-        last = Some((n, file.hash().to_string()));
-        let mut tsink = DirSink {
-            root: root.join(&dir),
-        };
-        let clock = unix_s;
-        let ran = {
-            let mut rig = Rig {
-                c: &mut *c,
-                id,
-                d,
-                sink: &mut tsink,
-                stop,
-                clock: &clock,
-            };
-            check(&mut rig, np).await
-        };
-        let (verdict, failed, why, worst) = match &ran {
-            Err(e) => (
-                "refused".to_string(),
-                vec![],
-                Some(e.0.clone()),
-                json!(null),
-            ),
-            Ok(v) => (
-                v.ended.way.name().to_string(),
-                tune::failed(&v.checks),
-                v.ended.why.clone(),
-                v.result.as_ref().map_or(Value::Null, tune::worst),
-            ),
-        };
-        let next = match &ran {
-            Err(e) => Next::Stop(format!("the check refused before any write: {e}")),
-            Ok(_) => tune::next(&verdict, &failed, why.as_deref()),
-        };
-        lines.push(format!(
-            "{head}: installed and stamped; the check {verdict}{}; {}",
-            if failed.is_empty() {
-                String::new()
-            } else {
-                format!(" on {}", failed.join(", "))
-            },
-            if worst.is_null() {
-                "no move scored".into()
-            } else {
-                tune::worst_said(&worst)
-            }
-        ));
-        kept.push(try_json(
-            n,
-            kp,
-            k0,
-            &file,
-            json!({"install": "installed and stamped", "verdict": verdict, "failed_on": failed,
-                   "why": why, "worst": worst, "check": format!("{dir}/{}", verify::RESULT),
-                   "next": match &next { Next::Accept => "accept", Next::Lower => "lower", Next::Stop(_) => "stop" }}),
-        ));
-        match next {
-            Next::Accept => {
-                accepted = Some((n, kp, file));
-                break;
-            }
-            Next::Lower => {}
-            Next::Stop(w) => {
-                ended = w;
-                break;
-            }
-        }
-    }
-
-    let shown = |rel: &str| root.join(rel).display().to_string();
-    let mut unkept = Vec::new();
-    let mut put_back = Value::Null;
-    let ok = accepted.is_some();
-    match &accepted {
-        Some((n, kp, file)) => {
-            if let Err(e) = sink.write("set.json", file.render().as_bytes()) {
-                unkept.push(format!(
-                    "set.json not kept ({e}): tries/{:02}/set.json is the same set",
-                    n + 1
-                ));
-            }
-            lines.push(format!(
-                "accepted on try {}: kp {kp:.4}, {:.0}% of the starting gain {k0:.4}",
-                n + 1,
-                100.0 * kp / k0
-            ));
-            let table = match (file.table().0, &r.table) {
-                ("LIVE", Some(_)) => format!(" --table {}", inputs.join("pos_lut.json").display()),
-                _ => String::new(),
-            };
-            let loosened = if loosen.is_empty() {
-                String::new()
-            } else {
-                format!(" --loosen {}", loosen.join(" "))
-            };
-            lines.push(format!(
-                "to store it: osc-ident --id {} save --set {}{table}{loosened}",
-                id.as_byte(),
-                shown("set.json")
-            ));
-            lines.push(format!(
-                "live on the servo, volatile: the accepted set {}; a reboot returns the stored one",
-                &file.hash()[..12]
-            ));
-        }
-        None => {
-            lines.push(format!("the tune is refused: {ended}"));
-            let mut bsteps = Vec::new();
-            let back = install::put_back(c, id, d, &stored, &mut bsteps).await;
-            let live = match &back {
-                Ok(left) if left.is_empty() => {
-                    lines.push(format!(
-                        "put back: rebooted onto the stored configuration, which reads as the backup {}",
-                        shown(STORED)
-                    ));
-                    put_back = json!({"rebooted": true, "differences": []});
-                    "live on the servo: its stored configuration; no tried set is installed"
-                        .to_string()
-                }
-                Ok(left) => {
-                    lines.push(format!(
-                        "put back: rebooted, but the state read is not the backup {}: {}",
-                        shown(STORED),
-                        left.join("; ")
-                    ));
-                    put_back = json!({"rebooted": true, "differences": left});
-                    "live on the servo: the configuration it boots, which is not the backup; no tried set is installed".to_string()
-                }
-                Err(e) => {
-                    lines.push(format!("put back: the reboot failed: {e}"));
-                    put_back = json!({"rebooted": false, "why": e.0});
-                    match &last {
-                        Some((n, hash)) => format!(
-                            "live on the servo: the set of try {} ({}), volatile, or a half-written one; a reboot or a power cycle returns the stored one",
-                            n + 1,
-                            &hash[..12]
-                        ),
-                        None => "live on the servo: its stored configuration, no try was installed"
-                            .into(),
-                    }
-                }
-            };
-            lines.push(live);
-        }
-    }
-    let doc = json!({
-        "tool": format!("osc-ident {}", env!("CARGO_PKG_VERSION")),
-        "inputs": inputs.display().to_string(),
-        "started": started,
-        "ended_at": unix_s(),
-        "starting_gain": k0,
-        "starting_gain_nominal": nominal,
-        "loosen": loosen,
-        "share": tune::SHARE,
-        "tries_allowed": tries,
-        "backup": STORED,
-        "tries": kept,
-        "accepted": accepted.as_ref().map(|(n, kp, f)| json!({"try": n + 1, "kp": kp, "speed_kp_verified": kp, "set": f.hash()})),
-        "ended": if ok { Value::Null } else { ended.into() },
-        "put_back": put_back,
-    });
-    let mut bytes = serde_json::to_vec_pretty(&doc).unwrap_or_default();
-    bytes.push(b'\n');
-    if let Err(e) = sink.write("tune.json", &bytes) {
-        unkept.push(format!("tune.json not kept: {e}"));
-    }
-    unkept.push(format!("run folder: {}", root.display()));
-    let at = lines.len().saturating_sub(1);
-    lines.splice(at..at, unkept);
-    Ok((lines, ok))
+    of::tune_with(
+        c,
+        id,
+        d,
+        &mut crate::host(&mut Fs, stop),
+        inputs,
+        out,
+        tries,
+        check,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -443,16 +87,17 @@ mod tests {
     use osc_client::{BaudRate, Inst, MgmtOp, Opcode, mgmt};
     use osc_measure::guard::{Exit, Way};
     use osc_measure::scorecard::{self as sc, Lin};
-    use osc_measure::set::looser;
     use osc_measure::state;
-    use osc_measure::steps::{Check, Ended, Verdict};
+    use osc_measure::steps::{Check, Ended, Unit, Verdict};
 
     use super::*;
 
     const ID: Id = Id::new(1);
     const OSC_EXCHANGE: u8 = 0x20;
-    const CONTROL: u16 = 0x180;
-    const CHUNK0: u16 = 0x1e2;
+    /// CONFIG and CALIB, adjacent: what a set installs.
+    const SAVED: std::ops::Range<u16> =
+        osc_servo_core::regions::CONFIG_BASE_ADDR..osc_servo_core::regions::PROFILE_BASE_ADDR;
+    const CHUNK0: u16 = osc_servo_core::regions::control::addr::tel::TEL_CHUNK0_ADDR;
     /// A raw pot near the middle of the set of record's soft range.
     const MID_POT: u16 = 1964;
 
@@ -469,6 +114,8 @@ mod tests {
         arms: usize,
         hook: Hook,
         theta_q16: Option<i32>,
+        /// Run on the servo as each REBOOT is acked.
+        rebooted: Box<dyn FnMut(&mut FakePipe)>,
     }
 
     impl Pipe for Spy {
@@ -504,7 +151,12 @@ mod tests {
                     _ => {}
                 }
             }
+            let reboot = matches!(bytes, [_, _, OSC_EXCHANGE, _, _, _, _, inst, _, _, _, _, op, ..]
+                if Inst(*inst).opcode() == Some(Opcode::Mgmt) && *op == MgmtOp::Reboot as u8);
             let sent = self.inner.send(bytes).await;
+            if reboot {
+                (self.rebooted)(&mut self.inner);
+            }
             if let Some(q) = self.theta_q16 {
                 self.inner
                     .sim_mut()
@@ -547,9 +199,8 @@ mod tests {
         (0..4096u32)
             .map(|i| TelSample {
                 tick: TelemetryTick {
-                    _scan: [0; 10],
+                    _scan: [0; 9],
                     pos: pot,
-                    vref_raw: 1490,
                     vbus_raw: 1241,
                     ntc_raw: 2010,
                     current_raw: 1206,
@@ -572,7 +223,13 @@ mod tests {
     /// The servo of record at 3 Mbps, the set of record installed and
     /// saved, at rest near the middle, its estimate its own reading.
     fn servo(hook: Hook) -> (Client<Spy>, Log) {
-        let mut inner = FakePipe::new(BaudRate::B3000000, &[1]);
+        servo_at(BaudRate::B3000000, hook)
+    }
+
+    /// [`servo`] with its saved baud `saved`, the bus then moved to 3M
+    /// volatile, as `osc-bus baud 3000000` does after a FACTORY.
+    fn servo_at(saved: BaudRate, hook: Hook) -> (Client<Spy>, Log) {
+        let mut inner = FakePipe::new(saved, &[1]);
         inner.seed_calibrated(0);
         let log = Log::default();
         let mut c = block_on(Client::connect(Spy {
@@ -581,34 +238,60 @@ mod tests {
             arms: 0,
             hook: Box::new(|_, _| {}),
             theta_q16: None,
+            rebooted: Box::new(|_| {}),
         }))
         .expect("connect");
         let d = descriptor();
         let rec = record();
         let table = files::table(&testdata("mg90-d/pos_lut.json")).expect("table");
-        let loosen: Vec<String> = rec
-            .values()
-            .iter()
-            .filter(|(n, _)| looser(n).is_some())
-            .map(|(n, _)| n.to_string())
-            .collect();
         block_on(install::install(
             &mut c,
             ID,
             &d,
             &rec,
             Some(&table.points),
-            &loosen,
             &mut Vec::new(),
         ))
         .expect("the set of record installs");
         block_on(mgmt::save(&mut c, ID)).expect("save");
+        if saved != BaudRate::B3000000 {
+            let roster = block_on(mgmt::set_baud(&mut c, &[ID], BaudRate::B3000000));
+            assert_eq!(roster.expect("baud"), [(ID, true)]);
+        }
         c.pipe_mut().inner.set_track(0, resting(MID_POT));
         let s = block_on(state::read(&mut c, ID, &d)).expect("state");
         let lin = Lin::new(s.lut.effective(), s.slots(&d).as_deref());
         let q = (lin.counts(MID_POT) * 65536.0).round() as i32;
         c.pipe_mut().theta_q16 = Some(q);
         c.pipe_mut().hook = hook;
+        log.borrow_mut().clear();
+        (c, log)
+    }
+
+    /// A servo off the line, never saved: board data only, every image
+    /// reason of a factory-fresh servo, saved at 1M and the bus moved to
+    /// 3M volatile, at rest near the middle, its estimate the reading the
+    /// set of record's table gives.
+    fn fresh_servo() -> (Client<Spy>, Log) {
+        let mut inner = FakePipe::new(BaudRate::B1000000, &[1]);
+        inner.seed_board(0);
+        let log = Log::default();
+        let mut c = block_on(Client::connect(Spy {
+            inner,
+            log: log.clone(),
+            arms: 0,
+            hook: Box::new(|_, _| {}),
+            theta_q16: None,
+            rebooted: Box::new(|_| {}),
+        }))
+        .expect("connect");
+        let roster = block_on(mgmt::set_baud(&mut c, &[ID], BaudRate::B3000000));
+        assert_eq!(roster.expect("baud"), [(ID, true)]);
+        c.pipe_mut().inner.set_track(0, resting(MID_POT));
+        let table = files::table(&testdata("mg90-d/pos_lut.json")).expect("table");
+        let slots = record().slots().expect("slots");
+        let lin = Lin::new(Some(&table.points), slots.as_deref());
+        c.pipe_mut().theta_q16 = Some((lin.counts(MID_POT) * 65536.0).round() as i32);
         log.borrow_mut().clear();
         (c, log)
     }
@@ -626,7 +309,6 @@ mod tests {
             inputs,
             out,
             tries,
-            &[],
             &AtomicBool::new(false),
         ))
     }
@@ -697,19 +379,18 @@ mod tests {
         tries: u32,
         script: Vec<(Way, Vec<&'static str>)>,
     ) -> Result<(Vec<String>, bool)> {
-        run_scripted_on(c, &testdata("mg90-d"), &[], out, tries, script)
+        run_scripted_on(c, &testdata("mg90-d"), out, tries, script)
     }
 
     fn run_scripted_on(
         c: &mut Client<Spy>,
         inputs: &Path,
-        loosen: &[String],
         out: &Path,
         tries: u32,
         script: Vec<(Way, Vec<&'static str>)>,
     ) -> Result<(Vec<String>, bool)> {
         let mut at = 0;
-        let check = async |rig: &mut Rig<'_, Spy>, _: &Nameplate| {
+        let check = async |rig: &mut Rig<'_, Spy>, _: &VerifyInputs<'_>| {
             let (way, failed) = script[at.min(script.len() - 1)].clone();
             at += 1;
             verified(rig, way, &failed)
@@ -721,10 +402,68 @@ mod tests {
             inputs,
             out,
             tries,
-            loosen,
             &AtomicBool::new(false),
             check,
         ))
+    }
+
+    /// The feed is told each try as it begins, of the tries allowed.
+    #[test]
+    fn the_feed_is_told_each_try_as_it_begins() {
+        use osc_measure::run::Progress;
+        let (mut c, _) = servo(Box::new(|_, _| {}));
+        let dir = scratch("tune-feed");
+        let told = RefCell::new(Vec::new());
+        let feed = |p: &Progress| told.borrow_mut().push(p.clone());
+        let stop = AtomicBool::new(false);
+        let mut fs = Fs;
+        let mut host = crate::host(&mut fs, &stop);
+        host.feed = &feed;
+        let check = async |rig: &mut Rig<'_, Spy>, _: &VerifyInputs<'_>| {
+            for at in 1..=2 {
+                (rig.tell)(Unit {
+                    at,
+                    of: 2,
+                    what: "move",
+                });
+            }
+            verified(rig, Way::Refused, &[sc::QUIET])
+        };
+        let (_, accepted) = block_on(of::tune_with(
+            &mut c,
+            ID,
+            &descriptor(),
+            &mut host,
+            &testdata("mg90-d"),
+            &dir.join("run"),
+            3,
+            check,
+        ))
+        .expect("runs");
+        assert!(!accepted);
+        let unit = |at| Progress::Unit {
+            step: "tune",
+            at,
+            of: 2,
+            what: "move",
+        };
+        let tries: Vec<Progress> = [(1, 100), (2, 80), (3, 64)]
+            .into_iter()
+            .flat_map(|(at, percent)| {
+                [
+                    Progress::Try {
+                        step: "tune",
+                        at,
+                        of: 3,
+                        percent,
+                    },
+                    unit(1),
+                    unit(2),
+                ]
+            })
+            .collect();
+        assert_eq!(told.take(), tries);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Each try's set from the rules, then its install, then the check, in
@@ -801,7 +540,7 @@ mod tests {
         }
         assert_eq!(l.iter().filter(|e| **e == Ev::Check).count(), 3);
         // between a try's check and the next install only the speed gains
-        // and the stamp move: every other field is the same set's
+        // move: every other field is the same set's
         let checks: Vec<usize> = (0..l.len()).filter(|&k| l[k] == Ev::Check).collect();
         let name_at = |a: u16| {
             d.fields
@@ -813,7 +552,7 @@ mod tests {
             let mut moved: Vec<String> = l[w[0]..w[1]]
                 .iter()
                 .filter_map(|e| match e {
-                    Ev::Write(a, _) if *a < CONTROL => Some(name_at(*a)),
+                    Ev::Write(a, _) if SAVED.contains(a) => Some(name_at(*a)),
                     _ => None,
                 })
                 .collect();
@@ -821,13 +560,7 @@ mod tests {
             moved.dedup();
             assert_eq!(
                 moved,
-                [
-                    "p_kp_q88",
-                    "plant_stamp",
-                    "v_kaw_q412",
-                    "v_ki_q412",
-                    "v_kp_q88"
-                ],
+                ["p_kp_q88", "v_kaw_q412", "v_ki_q412", "v_kp_q88"],
                 "{moved:?}"
             );
         }
@@ -902,6 +635,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A tune a page runs says the CLI's lines but the command that stores
+    /// the accepted set: a page has no command line.
+    #[test]
+    fn a_tune_on_a_page_names_no_command() {
+        let dir = scratch("tune-page");
+        let out = dir.join("run");
+        let script = vec![(Way::Refused, vec![sc::REST]), (Way::Done, vec![])];
+        let (mut c, _) = servo(Box::new(|_, _| {}));
+        let (cli, _) = run_scripted(&mut c, &out, 4, script.clone()).expect("runs");
+        std::fs::remove_dir_all(&out).expect("a new folder for the page's");
+        let (mut c, _) = servo(Box::new(|_, _| {}));
+        let stop = AtomicBool::new(false);
+        let mut fs = Fs;
+        let mut host = crate::host(&mut fs, &stop);
+        host.tool = "osc-client-web-ident test";
+        let mut at = 0;
+        let check = async |rig: &mut Rig<'_, Spy>, _: &VerifyInputs<'_>| {
+            let (way, failed) = script[at.min(script.len() - 1)].clone();
+            at += 1;
+            verified(rig, way, &failed)
+        };
+        let (page, accepted) = block_on(of::tune_with(
+            &mut c,
+            ID,
+            &descriptor(),
+            &mut host,
+            &testdata("mg90-d"),
+            &out,
+            4,
+            check,
+        ))
+        .expect("runs");
+        assert!(accepted);
+        let store = |l: &String| l.starts_with("to store it: osc-ident ");
+        assert_eq!(cli.iter().filter(|l| store(l)).count(), 1, "{cli:?}");
+        let want: Vec<String> = cli.iter().filter(|l| !store(l)).cloned().collect();
+        assert_eq!(page, want);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A field the rules store at a bound is said in the tune's lines,
+    /// under the starting gain: the record's stops clamp the rated window,
+    /// and a move speed at the ceiling in deg/s lands a count over the
+    /// ceiling, which rounds down.
+    #[test]
+    fn a_field_stored_at_a_bound_is_said_in_the_tunes_lines() {
+        let dir = scratch("tune-clamp");
+        let inputs = dir.join("inputs");
+        std::fs::create_dir_all(&inputs).expect("mkdir");
+        for f in [
+            "measured.json",
+            "shelf.json",
+            "nameplate.json",
+            "thermal.json",
+            "pos_lut.json",
+            "wide-codes.json",
+            "board.json",
+        ] {
+            std::fs::copy(testdata(&format!("mg90-d/{f}")), inputs.join(f)).expect("copy");
+        }
+        let mut policy = json_at(&testdata("mg90-d/policy.json"));
+        policy["velocity_limit_deg_s"] = 400.0.into();
+        std::fs::write(inputs.join("policy.json"), policy.to_string()).expect("policy");
+        let (mut c, _) = servo(Box::new(|_, _| {}));
+        let out = dir.join("run");
+        let (lines, accepted) =
+            run_scripted_on(&mut c, &inputs, &out, 1, vec![(Way::Done, vec![])]).expect("runs");
+        assert!(accepted, "{lines:?}");
+        assert!(lines[0].starts_with("starting gain: "), "{lines:?}");
+        let window = "soft limits: the rated travel, 180 deg, is over the stops' 184.33 deg less 2.50 deg at each end: the window is clamped to 179.33 deg, centered on the stops";
+        assert_eq!(
+            lines[1..4],
+            [
+                format!("pos_min_soft_counts: {window}"),
+                format!("pos_max_soft_counts: {window}"),
+                "velocity_limit_cps: the move speed gives 8051 count/s, over speed_ceiling_cps 8050, where it cannot act: stored as 8050".to_string()
+            ]
+        );
+        let set = files::set(&out.join("set.json")).expect("set");
+        assert_eq!(set.value("velocity_limit_cps"), Some(&8050.into()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A fault latched under the first enable is no score: the tune stops
     /// after that try, refused, and the servo is put back.
     #[test]
@@ -934,9 +750,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A factory-fresh servo, never saved, tunes as decided: each try's set
+    /// installed volatile and the check run on it, with no SAVE before it
+    /// and none after. The stored state its images left is information: the
+    /// check's first enable is reached (its first burst armed). A `config`
+    /// fault latched there, as a firmware that refuses the mode latches
+    /// it, ends the tune as any fault does, named, and the servo is put
+    /// back.
+    #[test]
+    fn a_tune_on_a_factory_fresh_servo_reaches_the_check_unsaved() {
+        let (mut c, log) = fresh_servo();
+        let d = descriptor();
+        let fresh = block_on(state::read(&mut c, ID, &d)).expect("state");
+        assert_ne!(
+            fresh.store.status & osc_client::store_state::CONFIG_DEFAULTS,
+            0,
+            "{}",
+            fresh.settings_said()
+        );
+        let armed = Rc::new(RefCell::new(0));
+        let seen = armed.clone();
+        c.pipe_mut().hook = Box::new(move |n, p| {
+            *seen.borrow_mut() = n;
+            if n == 1 {
+                p.sim_mut().servo_table_mut(0, |t| {
+                    t.telemetry.common.fault_flags = 0x40;
+                    t.telemetry.state.fault_code = osc_client::store_state::fault::CONFIG;
+                });
+            }
+        });
+        let dir = scratch("tune-factory");
+        let out = dir.join("run");
+        let (lines, accepted) = run(&mut c, &testdata("mg90-d"), &out, 4).expect("runs");
+        let text = lines.join("\n");
+        println!("{text}");
+        assert!(!accepted, "{text}");
+        assert!(
+            *armed.borrow() >= 1,
+            "the check reached its first enable: {text}"
+        );
+        let doc = json_at(&out.join("tune.json"));
+        let tries = doc["tries"].as_array().expect("tries");
+        assert_eq!(tries.len(), 1, "{doc}");
+        assert_eq!(tries[0]["install"], "installed", "{doc}");
+        assert_eq!(
+            tries[0]["failed_on"],
+            json!(["the first enable holds still"]),
+            "{doc}"
+        );
+        assert!(
+            tries[0]["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("fault_code 7 (config)")),
+            "{doc}"
+        );
+        assert!(text.contains("put back: rebooted"), "{text}");
+        let stored = json_at(&out.join("backup/stored.json"));
+        assert_eq!(stored["settings"], "defaults: CONFIG, CALIB", "{stored}");
+        assert!(
+            !mgmt_ops(&log).contains(&(MgmtOp::Save as u8)),
+            "{:?}",
+            mgmt_ops(&log)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Refused with nothing written and no run folder: torque on, a latched
-    /// fault, a set that would protect less than the servo holds without
-    /// `--loosen` naming those fields; named, every install takes them.
+    /// fault. A set that moves protections from the servo's is no refusal:
+    /// every install takes it.
     #[test]
     fn the_tune_refuses_before_any_write() {
         let dir = scratch("tune-refused");
@@ -975,9 +856,12 @@ mod tests {
             .sim_mut()
             .servo_table_mut(0, |t| t.telemetry.common.fault_flags = 0);
 
-        // the bench servo's run gathered: its nominal scales move protections
+        // the bench servo's run gathered on a table step that read the
+        // record's own table, its stops and scale: its nominal sense scales
+        // move protections
         let run_dir = dir.join("bench-run");
         std::fs::create_dir_all(run_dir.join("results")).expect("mkdir");
+        files::step_0(&run_dir);
         for f in ["rest", "probe", "stops", "window", "spins"] {
             std::fs::copy(
                 testdata(&format!("gather/{f}.json")),
@@ -985,57 +869,54 @@ mod tests {
             )
             .expect("copy");
         }
+        let json = |p: &Path| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(p).expect("read")).expect("json")
+        };
+        let record = json(&testdata("mg90-d/pos_lut.json"));
+        let mut tabled = json(&testdata("gather/table.json"));
+        tabled["points_by_page"] = record["points_by_page"].clone();
+        tabled["scale"]["counts_per_deg"] = record["target"]["counts_per_deg"].clone();
+        for (side, at) in [("low", 82), ("high", 3792)] {
+            tabled["stops"][side]["pin_raw"] = at.into();
+            tabled["stops"][side]["contact_counts"] = at.into();
+        }
+        std::fs::write(run_dir.join("results/table.json"), tabled.to_string()).expect("table");
         let inputs = dir.join("inputs");
         crate::gather::gather(
             &run_dir,
             &testdata("mg90-d/nameplate.json"),
-            Some(&testdata("mg90-d/thermal.json")),
             &testdata("mg90-d/policy.json"),
             &inputs,
         )
         .expect("gathers");
         log.borrow_mut().clear();
-        let out = dir.join("loosen");
-        let e = run(&mut c, &inputs, &out, 4).expect_err("refused");
-        let e = format!("{e:#}");
-        println!("{e}");
-        let flag = "add `--loosen stall_omega_max_cps i_cont_counts v_undervolt_counts rail_fold_q8` to the tune";
-        assert!(e.contains(flag), "{e}");
-        for f in [
-            "stall_omega_max_cps",
-            "i_cont_counts",
-            "v_undervolt_counts",
-            "rail_fold_q8",
-        ] {
-            assert!(
-                e.contains(&format!("name it with --loosen {f}")),
-                "the install's own lines: {e}"
-            );
-        }
-        assert!(nothing_written(&log), "{:?}", log.borrow());
-        assert!(!out.exists());
-
-        // named, every install of the tune takes them
-        let loosen: Vec<String> = [
-            "stall_omega_max_cps",
-            "i_cont_counts",
-            "v_undervolt_counts",
-            "rail_fold_q8",
-        ]
-        .map(String::from)
-        .to_vec();
-        let out = dir.join("loosened");
+        let out = dir.join("moved");
         let script = vec![(Way::Done, vec![])];
-        let (lines, accepted) =
-            run_scripted_on(&mut c, &inputs, &loosen, &out, 6, script).expect("runs");
+        let (lines, accepted) = run_scripted_on(&mut c, &inputs, &out, 6, script).expect("runs");
         let text = lines.join("\n");
         assert!(accepted, "{text}");
-        assert!(
-            text.contains(
-                "--loosen stall_omega_max_cps i_cont_counts v_undervolt_counts rail_fold_q8"
-            ),
-            "{text}"
+        // the table's scale is the record's, so the stall speed in counts
+        // stays put
+        let installed: Vec<&str> = [
+            "pos_min_soft_counts",
+            "pos_max_soft_counts",
+            "yield_current_counts",
+            "rail_fold_q8",
+        ]
+        .into_iter()
+        .filter(|f| text.contains(&format!("{f}: ")))
+        .collect();
+        assert_eq!(
+            installed.len(),
+            4,
+            "the install's lines name each move: {text}"
         );
+        assert!(!text.contains("stall_omega_max_cps: "), "{text}");
+        let save = format!(
+            "to store it: osc-ident --id 1 save --set {}",
+            out.join("set.json").display()
+        );
+        assert!(text.contains(&save), "{text}");
         let set = files::set(&out.join("set.json")).expect("set");
         let checked = block_on(install::check(&mut c, ID, &d, &set)).expect("check");
         assert!(checked.clean(), "{:?}", checked.differences);
@@ -1044,6 +925,79 @@ mod tests {
             [MgmtOp::Reboot as u8],
             "the backup's reboot alone"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const MOVED: &str =
+        "after the reboot the servo answers at 1M, its saved baud; moved it to 3M, volatile";
+
+    /// A servo whose saved baud is 1M on a bus moved to 3M volatile comes
+    /// back from each of the tool's reboots at 1M: it is found there, its
+    /// stored state read there, and moved back to 3M, a line each reboot.
+    #[test]
+    fn a_reboot_onto_a_saved_baud_off_the_run_rate_is_found_and_moved_back() {
+        let dir = scratch("tune-baud");
+        let three = BaudRate::B3000000.as_hz();
+
+        let (mut c, log) = servo_at(BaudRate::B1000000, Box::new(|_, _| {}));
+        let out = dir.join("accept");
+        let script = vec![(Way::Refused, vec![sc::REST]), (Way::Done, vec![])];
+        let (lines, accepted) = run_scripted(&mut c, &out, 2, script).expect("runs");
+        let text = lines.join("\n");
+        println!("{text}");
+        assert!(accepted, "{text}");
+        let reboot = MgmtOp::Reboot as u8;
+        let reboots = |log: &Log| mgmt_ops(log).iter().filter(|o| **o == reboot).count();
+        assert_eq!(lines.iter().filter(|l| *l == MOVED).count(), 1, "{text}");
+        assert_eq!(reboots(&log), 1);
+        let stored = json_at(&out.join("backup/stored.json"));
+        assert_eq!(stored["fields"]["baud_rate_idx"], 1, "the saved baud");
+        assert_eq!(c.info().bps, three);
+        block_on(c.ping(ID)).expect("the servo answers at 3M");
+        let set = files::set(&out.join("set.json")).expect("set");
+        let checked = block_on(install::check(&mut c, ID, &descriptor(), &set)).expect("check");
+        assert!(checked.clean(), "{:?}", checked.differences);
+
+        let (mut c, log) = servo_at(BaudRate::B1000000, Box::new(|_, _| {}));
+        let out = dir.join("refused");
+        let script = vec![(Way::Refused, vec![sc::REST])];
+        let (lines, accepted) = run_scripted(&mut c, &out, 1, script).expect("runs");
+        let text = lines.join("\n");
+        println!("{text}");
+        assert!(!accepted, "{text}");
+        assert_eq!(reboots(&log), 2);
+        assert_eq!(lines.iter().filter(|l| *l == MOVED).count(), 2, "{text}");
+        let doc = json_at(&out.join("tune.json"));
+        assert_eq!(doc["put_back"]["differences"], json!([]), "{doc}");
+        assert!(
+            text.contains("put back: rebooted onto the stored configuration"),
+            "{text}"
+        );
+        assert_eq!(c.info().bps, three);
+        block_on(c.ping(ID)).expect("the servo answers at 3M");
+        let checked =
+            block_on(install::check(&mut c, ID, &descriptor(), &record())).expect("check");
+        assert!(checked.clean(), "{:?}", checked.differences);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A servo that answers at no rate after the backup's reboot: the tune
+    /// says so, the rates it was looked for at named, and the host is left
+    /// at the run's rate.
+    #[test]
+    fn a_servo_silent_at_every_rate_after_the_reboot_is_refused_plainly() {
+        let (mut c, _) = servo(Box::new(|_, _| {}));
+        c.pipe_mut().rebooted = Box::new(|p| p.sim_mut().start_in_bootloader(0));
+        let dir = scratch("tune-silent");
+        let out = dir.join("run");
+        let e = run_scripted(&mut c, &out, 1, vec![(Way::Done, vec![])]).expect_err("refused");
+        let e = format!("{e:#}");
+        assert_eq!(
+            e,
+            "no answer at 3M after the REBOOT it acked (10 pings over 5 s), and no ENUM answer at 1M, 0.5M, 2M or 3M either: the servo answers at no rate on this bus"
+        );
+        assert_eq!(c.info().bps, BaudRate::B3000000.as_hz());
+        assert!(!out.join("backup/stored.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

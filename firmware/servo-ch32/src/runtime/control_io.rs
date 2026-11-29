@@ -18,6 +18,8 @@ impl Ch32ControlIo {
             wiring,
             calibration,
             defaults,
+            protection: _,
+            characterization: _,
             model,
             hw_rev,
         } = cfg;

@@ -3,12 +3,15 @@
 //! client cannot emit a malformed instruction; the engine re-validates and
 //! its rejections surface as [`Error::Link`].
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures_lite::future;
 use osc_host::engine::{Command, Outcome, TbExpect};
 use osc_host::link::record::{self as rec, ExchangeResult};
 use osc_protocol::build;
+use osc_protocol::table;
+use osc_protocol::version::unpack_version;
 use osc_protocol::wire::{BaudRate, Id, Inst, Opcode, ResultCode};
 
 use crate::error::{Error, LinkError, RejectReason};
@@ -136,6 +139,20 @@ pub struct Client<P: Pipe> {
     pub(crate) anchor: crate::wire::EdgeAnchor,
     info: LinkInfo,
     guard: Duration,
+    resend: bool,
+    resent: u32,
+    /// Each id's packed firmware version as its last PING or identity read
+    /// reported it this session; a discover or a timeout forgets it.
+    versions: BTreeMap<u8, u16>,
+}
+
+/// Whether a servo of packed version `fw` has the protocol blocks where
+/// `osc_protocol::table` puts them (protocol sec 5.4): the same major and,
+/// while the major is 0, the exact minor; past 0 a later minor only adds.
+pub fn layout_matches(fw: u16) -> bool {
+    let (major, minor, _) = unpack_version(fw);
+    major == table::LAYOUT_MAJOR
+        && (minor == table::LAYOUT_MINOR || (major != 0 && minor > table::LAYOUT_MINOR))
 }
 
 impl<P: Pipe> Client<P> {
@@ -152,6 +169,9 @@ impl<P: Pipe> Client<P> {
                 ..Default::default()
             },
             guard: DEFAULT_GUARD,
+            resend: false,
+            resent: 0,
+            versions: BTreeMap::new(),
         };
         let mut out = Vec::new();
         let tag = c.session.encode_get_info(&mut out);
@@ -175,6 +195,22 @@ impl<P: Pipe> Client<P> {
 
     pub fn guard(&self) -> Duration {
         self.guard
+    }
+
+    /// Send a unicast READ or WRITE once more when it draws no reply: a
+    /// frame the servo dropped draws none, and the host's timeout and retry
+    /// close the loop (protocol sec 5.3). Off until a caller turns it on.
+    /// Only those two instructions go again: each leaves the table as one
+    /// receipt does. MGMT, PING, the TEL carrier, group and broadcast
+    /// instructions never do, nor a write over `id` or `baud_rate_idx`
+    /// (protocol sec 8).
+    pub fn set_resend(&mut self, on: bool) {
+        self.resend = on;
+    }
+
+    /// The instructions sent once more since the last take.
+    pub fn take_resent(&mut self) -> u32 {
+        std::mem::take(&mut self.resent)
     }
 
     /// Give the transport back (to close a pipe that closes by value).
@@ -282,6 +318,9 @@ impl<P: Pipe> Client<P> {
         let (statuses, x) = self
             .run_exchange(Command::Exchange { id, inst, payload })
             .await?;
+        if matches!(x.outcome, Outcome::Timeout { .. }) && id.is_unicast() {
+            self.versions.remove(&id.as_byte());
+        }
         Ok(Reply {
             statuses,
             outcome: x.outcome,
@@ -355,19 +394,61 @@ impl<P: Pipe> Client<P> {
         if status.payload.len() < 4 {
             return Err(desync_msg("short PING payload".into()));
         }
+        let fw = u16::from_le_bytes([status.payload[2], status.payload[3]]);
+        self.note_version(id, fw);
         Ok(Ping {
             model: u16::from_le_bytes([status.payload[0], status.payload[1]]),
-            fw: u16::from_le_bytes([status.payload[2], status.payload[3]]),
+            fw,
             alert: status.alert,
         })
+    }
+
+    /// Note the packed firmware version `id` reported (PING or identity).
+    pub(crate) fn note_version(&mut self, id: Id, fw: u16) {
+        if id.is_unicast() {
+            self.versions.insert(id.as_byte(), fw);
+        }
+    }
+
+    /// Forget every id's version: after a discover any id may be another
+    /// servo.
+    pub fn forget_versions(&mut self) {
+        self.versions.clear();
+    }
+
+    /// Stand a protocol block call (protocol sec 5.4: status, counters,
+    /// the bus settings) behind the servo's layout: the version noted this
+    /// session, or one PING where there is none. A servo of another layout
+    /// gets [`Error::Layout`] and nothing more is sent: its blocks lie
+    /// elsewhere, and only the firmware update reaches it.
+    pub async fn check_layout(&mut self, id: Id) -> Result<(), Error> {
+        let fw = match self.versions.get(&id.as_byte()) {
+            Some(&fw) => fw,
+            None => self.ping(id).await?.fw,
+        };
+        if layout_matches(fw) {
+            Ok(())
+        } else {
+            Err(Error::Layout { fw })
+        }
     }
 
     pub async fn read(&mut self, id: Id, addr: u16, count: u16) -> Result<Vec<u8>, Error> {
         let mut p = [0u8; 8];
         let n = build::read(&mut p, addr, count).ok_or(Error::Servo(ResultCode::Range))?;
         let inst = Inst::instruction(Opcode::Read, 0);
-        let status = Self::sole_ok(self.exchange(id, inst, &p[..n]).await?)?;
+        let status = Self::sole_ok(self.exchange_again(id, inst, &p[..n]).await?)?;
         Ok(status.payload)
+    }
+
+    /// [`Self::exchange`], sent once more on a timeout while resend is on.
+    async fn exchange_again(&mut self, id: Id, inst: Inst, payload: &[u8]) -> Result<Reply, Error> {
+        let reply = self.exchange(id, inst, payload).await?;
+        if !self.resend || !matches!(reply.outcome, Outcome::Timeout { .. }) {
+            return Ok(reply);
+        }
+        self.resent += 1;
+        self.exchange(id, inst, payload).await
     }
 
     /// Read `[lo, hi)` in as many status-frame-sized READs as it takes.
@@ -393,7 +474,7 @@ impl<P: Pipe> Client<P> {
         let mut p = [0u8; 1];
         let n = build::read_profile(&mut p, slot).ok_or(Error::Servo(ResultCode::Range))?;
         let inst = Inst::instruction(Opcode::Read, Inst::FLAG_PROFILE);
-        let status = Self::sole_ok(self.exchange(id, inst, &p[..n]).await?)?;
+        let status = Self::sole_ok(self.exchange_again(id, inst, &p[..n]).await?)?;
         Ok(status.payload)
     }
 
@@ -416,7 +497,15 @@ impl<P: Pipe> Client<P> {
         let mut p = vec![0u8; data.len() + 4];
         let n = build::write(&mut p, addr, data).ok_or(Error::Servo(ResultCode::Limit))?;
         let inst = Inst::instruction(Opcode::Write, flags);
-        Self::sole_ok(self.exchange(id, inst, &p[..n]).await?)?;
+        // The servo moves its address or rate after the reply: a lost reply
+        // may hide a move it made, and a resend can only garble it.
+        let moves = addr <= table::BAUD_RATE_IDX && addr as usize + data.len() > table::ID as usize;
+        let reply = if moves {
+            self.exchange(id, inst, &p[..n]).await?
+        } else {
+            self.exchange_again(id, inst, &p[..n]).await?
+        };
+        Self::sole_ok(reply)?;
         Ok(())
     }
 

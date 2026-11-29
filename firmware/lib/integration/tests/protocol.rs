@@ -49,8 +49,8 @@ fn ping_reports_model_and_fw(baud_idx: u8) {
     assert_eq!(inst.result(), Some(ResultCode::Ok));
     let (model, fw) = sim.servo_table(s, |t| {
         (
-            t.config.common.model_number,
-            t.config.common.firmware_version,
+            t.identity.common.model_number,
+            t.identity.common.firmware_version,
         )
     });
     let m = model.to_le_bytes();
@@ -71,8 +71,8 @@ fn read_returns_table_bytes(baud_idx: u8) {
     assert_eq!(inst.result(), Some(ResultCode::Ok));
     let (model, fw) = sim.servo_table(s, |t| {
         (
-            t.config.common.model_number,
-            t.config.common.firmware_version,
+            t.identity.common.model_number,
+            t.identity.common.firmware_version,
         )
     });
     let m = model.to_le_bytes();
@@ -87,7 +87,7 @@ fn read_front_loaded_reply_matches_and_leaves_table(baud_idx: u8) {
     // never touches the table.
     let mut sim = sim(baud_idx);
     let s = sim.add_servo(ID5);
-    let before = sim.servo_table(s, |t| t.config.common.model_number);
+    let before = sim.servo_table(s, |t| t.identity.common.model_number);
 
     sim.host_send(&instruction(ID5, Opcode::Read, 0, &[0, 0, 4, 0]));
     let frames = sim.run();
@@ -100,7 +100,7 @@ fn read_front_loaded_reply_matches_and_leaves_table(baud_idx: u8) {
     assert_eq!(payload, &[m[0], m[1], f[0], f[1]]);
     assert_eq!(sim.servo_diag(s).crc_fail_count, 0);
     assert_eq!(
-        sim.servo_table(s, |t| t.config.common.model_number),
+        sim.servo_table(s, |t| t.identity.common.model_number),
         before,
         "a read leaves the table untouched"
     );
@@ -232,7 +232,7 @@ fn large_write_stages_and_applies(baud_idx: u8) {
     let (inst, _) = status(sole_reply(&frames));
     assert_eq!(inst.result(), Some(ResultCode::Ok));
     assert_eq!(sim.servo_diag(s).crc_fail_count, 0);
-    let words = sim.servo_table(s, |t| t.profile.slots.words);
+    let words = sim.servo_table(s, |t| t.profile.slots.profile_words);
     assert_eq!(words[0], 0x1234);
     assert_eq!(words[1], 0x5678);
     assert_eq!(words[2] & 0xFF, 0xAB);
@@ -554,8 +554,8 @@ fn profile_read_gathers_configured_spans(baud_idx: u8) {
     assert_eq!(inst.result(), Some(ResultCode::Ok));
     let (model, fw) = sim.servo_table(s, |t| {
         (
-            t.config.common.model_number,
-            t.config.common.firmware_version,
+            t.identity.common.model_number,
+            t.identity.common.firmware_version,
         )
     });
     let m = model.to_le_bytes();

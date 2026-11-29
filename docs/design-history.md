@@ -274,10 +274,8 @@ a load carrying a reversed motor the way its velocity command pointed, and
 a reversed motor stepped the way it had already drifted. Each fix would
 have added a term and a budget row to a check that servos of this class do
 not carry at all. So the check went. The polarity is a calibration fact
-that `osc cal` measures and the plant stamp covers, a write that changes it
-refuses closed loop until a tool stamps the set again, and a servo that
-carries a wrong one runs to its stop and ends on the position error timer
-or the stall timer. Lesson: a fact the calibration measures is not one for
+that `osc-ident` measures, a write that changes it runs as written, and a servo that carries a wrong one runs to its stop and
+ends on the position error timer or the stall timer. Lesson: a fact the calibration measures is not one for
 the control loop to keep re-deriving from evidence a load can forge.
 
 ### The compiled current cap and move speed
@@ -295,6 +293,96 @@ board's overcurrent trip, and the host protects the train. The servos of
 this class ship limits for their own motor because their factory is the
 calibration. Lesson: a default that stands in for a measurement is a guess
 the servo will run on; refuse instead.
+
+### The data state as a gate
+
+The servo once kept a verdict on its own data and refused closed loop on
+it. A byte named every reason the saved images or the identified set might
+not be this servo's own: blank, unreadable, of an older layout, or edited
+since a tool stamped the set. Any reason refused Velocity and Position at
+the enable, and an unreadable configuration refused every mode until a
+factory reset. The refusals were about where a set came from, not about
+anything the loops run on. A factory-fresh servo with a whole
+identification written could not close a loop on it until the set was
+saved, so an identification had to persist a set before it could verify
+it, and a gain tuned by hand refused closed loop until a tool stamped the
+set again. The refusals that protect a motor are the ones on a constant the
+loop's math cannot run on, a zero Ke or an unset cap or ceiling, and the
+kernel's belt already made them. So the gate went and the belt is the one
+check that refuses a mode. What stayed is information: one bit per image
+in the status byte says boot did not load it and its defaults run (blank,
+unreadable and another layout's, once three reasons, are one case, since
+the user does the same for each: identify, then save), and the byte that
+held the reasons now carries the modes the belt refuses, so a host sees a
+refusal before any enable and the board lamp blinks for a servo that needs
+an identification. A hand-tuned set runs as written, bounded by the protections that act on
+measurements: the current limit, the overcurrent trip, the stall and
+position error timers, the thermal cutoff, the rail fold and the soft
+limits. Lesson: refuse what the math cannot run on, not what the firmware
+cannot vouch for.
+
+### The plant stamp
+
+A host once sealed every identified value and the position table under one
+CRC, the plant stamp, written last into CALIB. The firmware recomputed it
+over what had landed at every checkpoint (boot, a write to any of 44
+covered fields, a table COMMIT, SAVE), and a difference read as a stamp
+mismatch: a write that never landed, a hand edit, a table rebuilt under old
+constants or a torn save all looked the same. While the data state gated
+closed loop the mismatch was a refusal; once the gate went it changed
+nothing the user does. The user's question about a servo is whether what it
+runs is saved, and which values differ from a set, and the stamp answered
+neither: it said "something covered moved" and kept a 0.6 ms software CRC
+in the main loop, 300 B of covered-field tables, a recipe in the descriptor
+and a restamp step in every tool. So it went. The unsaved bit, widened from
+CONFIG to every persisted byte, says whether a reboot would lose anything;
+the host's check against its set names each field that differs; and the
+host fingerprints the raw table bytes to tell two servo states apart. A
+power cut between the two images of a SAVE now boots the mix unflagged:
+that SAVE never acked, so the host knows. Lesson: a check whose verdict
+does not change what the user does is cost, not safety.
+
+### The undervolt fault
+
+The firmware once latched an undervolt fault when the filtered rail sat
+under a CONFIG floor at a slow tick, and the same field set the rail
+fold's zero and the floor of the voltage math. The one field held two
+different facts. The board's is the lowest rail it can read: under the
+regulator's dropout the chip's supply, the ADC's reference, follows the
+rail down and the rail reading stops falling, so a floor under that
+plateau never binds, and only the firmware can act within a period there.
+A battery's is how low the pack may be drained, and that belongs to the
+product: an identification policy wrote a 3.7 V pack line there, and with
+it moved the fold's zero and the voltage math's floor. The application
+reads `vbus_counts` and can refuse to drive or accept the lower torque and
+accuracy, so the fault went. The board default had been 2.9 V, under the
+plateau, so its fold never reached zero; the board file now sets 3.5 V,
+just over it. The fold stayed, because a stall sags the rail within a period and
+no host answers that fast. Its zero became a board constant,
+`rail_floor_mv` in the board file, and no register. The source resistance
+that sets the fold's slope stays a board default the host may rewrite.
+Lesson: one field, one fact; a floor the firmware must hold belongs to
+the board, and a line the product chooses belongs to the host.
+
+### The table's first layout
+
+Until firmware 0.2 the table opened on CONFIG: one 32 B common block held
+who the servo is and how it talks, its identity half read-only inside a
+saved region, so the CONFIG image stored the identity bytes and the
+overlay skipped them on load. Status sat at 0x200, the profile region at
+0x280, and TELEMETRY spilled into an overflow block at 0x3C0, so a host's
+first look at a servo took several reads and the saved bytes lay in two
+runs. The fields had been added where room was, not where a reader looks
+for them. The 0.2 layout orders the regions as a user reads them:
+identity, alone at 0x000 and never saved; one TELEMETRY region with status
+at its front; CONTROL; then CONFIG with the bus settings at its front,
+CALIB and PROFILE, adjacent, the one saved run. Identity is the only
+block that keeps its address, so any host names any servo's firmware, and
+the protocol blocks moved under it; a host now checks a servo's minor
+before any block call, since while MAJOR is 0 a minor is a whole layout.
+The images of the 0.1 layout boot on defaults. Lesson: a register map is
+read far more often than it is extended; lay it out for the reader, and
+keep only the bytes that tell the layout apart fixed.
 
 ## Recurring lessons
 

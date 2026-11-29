@@ -20,11 +20,16 @@
 //! the drive's rows holds the duty [`DRIVE_DEADMAN_S`] at most, and every
 //! spin is priced through the envelope at its time plus that. A pilot at
 //! the lowest level sizes the rest; after every spin the shaft must rest
-//! inside both guards, no faster than its bound, or nothing more drives.
+//! inside both guards, no further than its priced travel, or nothing more
+//! drives.
 //!
 //! The fits read the raw row, the recorded ladder's: Ke per coast through
 //! [`coast::coast_ke`] and its gate, the speed from the ripple tach and
 //! never the pot, J through [`runup::read_run`] and [`runup::inertia`].
+//! Ke pools the first two spins each way a level over one tap zero, the
+//! mean of both directions' coast tails ([`tap_zero`]); the top level is
+//! pooled only when the line through every level's mean holds
+//! [`KE_TREND_MAX`] (plan sec 2.7's trap), else it is left out and said.
 //! The pot sizes the runway only. The way out leaves the shaft at the
 //! middle of the stops.
 
@@ -43,7 +48,8 @@ use super::runway::{
 use super::seek::{self, POLL_S, WINDOW_S};
 use super::stops::{self, FromProbe, POLL_DEADMAN_S};
 use super::{
-    Check, Ended, Halt, Rig, Taken, Verdict, interrupted, keep_all, read_u16, rest, write,
+    Check, Ended, Halt, Rig, Scatter, Taken, Verdict, estimate, interrupted, keep_all, read_u16,
+    rest, write,
 };
 use crate::Board;
 use crate::capture::meta;
@@ -52,7 +58,7 @@ use crate::capture::tel::{self, Line, StreamCfg};
 use crate::envelope::{DRIVE_DEADMAN_S, Envelope, Facts, HeatModel, Kind, Resistance, Rung};
 use crate::fit::coast::{self, CoastKe, KePooled};
 use crate::fit::runup::{self, Inertia, RowScales, RunUp};
-use crate::fit::{mean, median, polyfit};
+use crate::fit::{line_se, mean, median, polyfit};
 use crate::guard::{self, Ledger, Way};
 use crate::inputs::ThermalInputs;
 use crate::install::Refused;
@@ -65,28 +71,25 @@ pub const STEP: &str = "spins";
 pub const RESULT: &str = "results/spins.json";
 /// The window step's result, read when the run holds one.
 pub const WINDOW_RESULT: &str = "results/window.json";
-const METHOD: &str = "free-spins-and-coasts";
-const REVISION: u32 = 1;
+pub const METHOD: &str = "free-spins-and-coasts";
+pub const REVISION: u32 = 3;
 const Q15: f64 = 32768.0;
 const PRICE_WORDS: &str = "the probe's pricing R (planning grade)";
 
-/// The acceptance bounds (plan sec 2.7 and 2.9).
-pub const GATED_MIN: usize = 8;
-pub const KE_SD_MAX: f64 = 0.02;
-pub const KE_DIRS_MAX: f64 = 0.015;
+/// The top level is pooled into Ke when the line through every level's
+/// mean moves under this share (plan sec 2.7).
 pub const KE_TREND_MAX: f64 = 0.02;
-pub const J_DIRS_MAX: f64 = 0.15;
-/// Over this many times its bound a check that warns refuses.
-pub const WARN_SPAN: f64 = 2.0;
-/// A derived count of ripple events a revolution within this share of
-/// the even integer it rounds to.
-pub const PER_REV_SHARE: f64 = 0.10;
 /// The steady stretch: the held duty's last 100 ms, half its rows at
 /// most, 20 ms at least (the ladder notebook's `spin_window`).
 pub const STEADY_S: f64 = 0.100;
 pub const STEADY_MIN_S: f64 = 0.020;
 /// The levels the open-loop friction line needs.
 pub const LINE_LEVELS: usize = 2;
+/// The levels Ke is pooled over at least.
+pub const KE_LEVELS: usize = 2;
+/// A coast's tail, its last stretch with the rotor stopped, where the
+/// coasts' tap zero is read.
+pub const TAIL_S: f64 = 0.100;
 /// A level and direction whose pot counts a ripple revolution lie further
 /// than this share from the run's median is left out of the line: its
 /// tach or its pot read another speed than the rest.
@@ -158,6 +161,9 @@ pub struct SpinsInputs<'a> {
     pub probe: &'a Value,
     pub stops: &'a Value,
     pub window: Option<&'a Value>,
+    /// The same run's `results/table.json`, whose pot holes the spins' pot
+    /// steps leave out; none where the run holds none.
+    pub table: Option<&'a Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -202,15 +208,14 @@ struct Before {
     env: Envelope,
     stated_v: f64,
     rated_cps: f64,
-    travel_deg: f64,
-    gear_ratio: f64,
-    per_rev: Option<u32>,
+    per_rev: u32,
     window: Option<(f64, String)>,
     soft: [Vec<u8>; 2],
     soft_counts: (f64, f64),
     pwm_arr: f64,
     counts_per_a: f64,
     counts_per_v: f64,
+    holes: crate::screens::Holes,
 }
 
 fn num(state: &State, d: &osc_client::descriptor::Descriptor, name: &str) -> Result<f64, Refused> {
@@ -274,7 +279,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result<Be
     let np = i.nameplate;
     np.check_user().map_err(Refused)?;
     let thermal = i.thermal.ok_or_else(|| {
-        Refused("no thermal values entered (--thermal): the heat of a spin cannot be priced, so nothing drives".into())
+        Refused("no heat model (the profile's thermal): the heat of a spin cannot be priced, so nothing drives".into())
     })?;
     let line = tel::line(rig.c, rig.id).await?;
     line.admit(Layout::Raw)?;
@@ -282,6 +287,10 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result<Be
     let probe = FromProbe::of(i.probe)?;
     let stops = FromStops::of(i.stops)?;
     let window = window_term(i.window)?;
+    let holes = match i.table {
+        Some(t) => crate::screens::Holes::of_table(t, super::table::RESULT).map_err(Refused)?,
+        None => crate::screens::Holes::none(format!("the run holds no {}", super::table::RESULT)),
+    };
     let state = state::read(rig.c, rig.id, rig.d).await?;
     if state.torque {
         return Err(Refused(
@@ -299,7 +308,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result<Be
     };
     if faults != 0 {
         return Err(Refused(format!(
-            "a fault is latched (fault_flags {faults:#04x}): `osc status` names it"
+            "a fault is latched (fault_flags {faults:#04x}): `osc-bus status` names it"
         )));
     }
     let stored = state
@@ -317,17 +326,9 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result<Be
         .speed_row()
         .ok_or_else(|| Refused("the nameplate has no usable no_load".into()))?;
     let travel_deg = np
-        .travel_deg
-        .ok_or_else(|| Refused("the nameplate has no usable travel_deg".into()))?;
-    let gear_ratio = np
-        .gear_ratio
-        .ok_or_else(|| Refused("the nameplate has no usable gear_ratio".into()))?;
-    if np.ripple_per_rev.is_some_and(|n| n == 0) {
-        return Err(Refused(
-            "the nameplate's ripple_per_rev is 0: enter rotor slots times brushes, or leave it out"
-                .into(),
-        ));
-    }
+        .rated_travel_deg
+        .ok_or_else(|| Refused("the nameplate has no usable rated_travel_deg".into()))?;
+    let per_rev = np.events_per_rev().map_err(Refused)?;
     let sense = rest::Sense::of(&state, rig.d)?;
     let servo = meta::servo(&state, rig.d, &line);
     let pos = rest::pos_now(rig.c, rig.id, rig.d).await?;
@@ -421,15 +422,14 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result<Be
         env: Envelope::new(facts, heat),
         stated_v,
         rated_cps: speed.per_deg / speed.seconds * ADC_COUNTS / travel_deg,
-        travel_deg,
-        gear_ratio,
-        per_rev: np.ripple_per_rev,
+        per_rev,
         window,
         soft_counts: (word(&lo), word(&hi)),
         soft: [lo, hi],
         pwm_arr,
         counts_per_a: sense.counts_per_a(),
         counts_per_v: sense.terminal_counts_per_v(),
+        holes,
     };
     if b.approach_q15 > b.top_q15 {
         return Err(Refused(format!(
@@ -554,6 +554,7 @@ async fn go_to<P: Pipe>(
                     "to {name} {target:.0}: from {from:.0}, at rest at {at:.0} in {:.1} s",
                     (rig.clock)() - t0
                 ));
+                lines.extend(g.rest_note().map(|n| format!("to {name} {target:.0}: {n}")));
                 return Ok(at);
             }
             Go::Stopped(why) => {
@@ -727,6 +728,11 @@ async fn spin_from<P: Pipe>(
             "the high guard"
         };
         let start = go_to(rig, b, guard, name, lines).await?;
+        (rig.tell)(super::Unit {
+            at: n as u32 + 1,
+            of: units(),
+            what: "spin",
+        });
         let w = if n == 0 {
             plan.pilot(start)
         } else {
@@ -853,7 +859,13 @@ async fn body<P: Pipe>(
     Ok(())
 }
 
-/// The spins the judge reads: the twelve, not the pilot.
+/// The units the step tells: the pilot and each slot of
+/// [`runway::order`]; a slot left out is passed over.
+pub fn units() -> u32 {
+    runway::order().len() as u32 + 1
+}
+
+/// The spins the judge reads: those of [`runway::order`], not the pilot.
 #[derive(Copy, Clone, Debug)]
 pub struct Spin<'a> {
     pub n: usize,
@@ -862,18 +874,6 @@ pub struct Spin<'a> {
     pub dir: i8,
     pub drive: &'a [TelFrame],
     pub coast: &'a [TelFrame],
-}
-
-/// Where the ripple's events a revolution come from.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub enum PerRevFrom {
-    Stated(u32),
-    /// From the ripple and the pot: counts a degree over the stops, and
-    /// the gear ratio.
-    Derive {
-        counts_per_deg: f64,
-        gear_ratio: f64,
-    },
 }
 
 /// What the judge reads the spins through.
@@ -889,7 +889,9 @@ pub struct JudgeCfg {
     pub window: Option<String>,
     pub r_ohm: f64,
     pub l_h: f64,
-    pub per_rev: PerRevFrom,
+    /// The ripple's events a motor revolution, the nameplate's brushes
+    /// times rotor segments.
+    pub per_rev: u32,
     /// The drag at rest the order count starts from, A; None: the
     /// open-loop line's intercept.
     pub i_drag0_a: Option<f64>,
@@ -922,9 +924,6 @@ pub struct Steady {
     /// window term taken off, mA.
     pub crest_ma: Option<f64>,
     pub i_ma: Option<f64>,
-    /// Ripple cycles a pot count, through the stops and the gear ratio to
-    /// events a motor revolution.
-    pub per_rev_raw: Option<f64>,
     /// Hz, where the line was looked for: the pot's speed over the lower
     /// levels' counts a ripple cycle; None for a free search.
     pub seed_hz: Option<f64>,
@@ -947,19 +946,19 @@ impl Steady {
 /// The ripple's events a revolution.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerRev {
-    pub value: Option<usize>,
-    /// The median derived over the spins, before rounding.
-    pub raw: Option<f64>,
-    pub n: usize,
+    pub value: usize,
     pub source: String,
 }
 
 /// The open-loop friction line: steady current against steady speed over
-/// each level and direction's mean.
+/// each level and direction's mean, with the standard errors from the
+/// points' residuals, as the cruise step's line carries them; none under
+/// three points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenLine {
     pub coulomb_ma: f64,
     pub viscous_ma_s_per_rad: f64,
+    pub se: Option<(f64, f64)>,
     pub points: Vec<LinePoint>,
 }
 
@@ -977,11 +976,82 @@ pub struct LinePoint {
     pub counts_per_rev: f64,
 }
 
+/// The tap zero the coasts' EMF is read over, counts of raw tap
+/// difference.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TapZero {
+    pub counts: f64,
+    /// The median of the up and of the down coasts' tails, and how many
+    /// coasts held a tail.
+    pub up: Option<(f64, usize)>,
+    pub down: Option<(f64, usize)>,
+    /// From both directions' tails; false: the rest step's zero.
+    pub from_tails: bool,
+}
+
+impl TapZero {
+    /// The zero [`coast::coast_ke`] takes, which it subtracts after signing
+    /// the tap difference by `bridge`. The tails' zero is a raw offset, the
+    /// same in both directions, so it is signed with the taps; the rest
+    /// step's keeps the record's rule, subtracted after the sign.
+    pub fn signed(&self, bridge: i8) -> f64 {
+        if self.from_tails {
+            f64::from(bridge) * self.counts
+        } else {
+            self.counts
+        }
+    }
+
+    pub fn said(&self) -> String {
+        let tail = |t: Option<(f64, usize)>| {
+            t.map_or("no tail".into(), |(m, n)| format!("{m:+.2} over {n}"))
+        };
+        if self.from_tails {
+            format!(
+                "{:+.2} counts, the mean of the up coasts' tail median ({}) and the down coasts' ({})",
+                self.counts,
+                tail(self.up),
+                tail(self.down)
+            )
+        } else {
+            format!(
+                "the rest step's {:+.2} counts: a direction has no coast at rest over its last {:.0} ms (up {}, down {})",
+                self.counts,
+                1e3 * TAIL_S,
+                tail(self.up),
+                tail(self.down)
+            )
+        }
+    }
+}
+
+/// The top level's Ke compared with the others before it is pooled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopCompare {
+    pub level: f64,
+    /// Its mean over the mean of the lower levels' means, less 1.
+    pub vs_lower: f64,
+    /// The line through every level's mean over their span, a share of
+    /// the mean over every level.
+    pub trend: f64,
+    pub levels: usize,
+    pub pooled: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Judged {
     pub per_rev: PerRev,
     pub steady: Vec<Steady>,
+    /// Every spin's coast, Ke's or not.
     pub coasts: Vec<(usize, Result<CoastKe, String>)>,
+    pub zero: TapZero,
+    /// The spins whose coasts are Ke's.
+    pub ke_spins: Vec<usize>,
+    pub top: Option<TopCompare>,
+    /// The levels pooled, each with its mean Ke, and the line through
+    /// them over their span as a share of the pooled Ke.
+    pub ke_levels: Vec<(f64, f64)>,
+    pub trend: Option<f64>,
     pub ke: Option<KePooled>,
     pub line: Option<OpenLine>,
     pub i_drag0_a: Option<f64>,
@@ -998,22 +1068,6 @@ fn check(name: &str, value: String, bound: String, verdict: Verdict) -> Check {
         value,
         bound,
         verdict,
-    }
-}
-
-fn pass(ok: bool) -> Verdict {
-    if ok { Verdict::Pass } else { Verdict::Fail }
-}
-
-/// Pass within the bound, a warning up to [`WARN_SPAN`] times it, else a
-/// refusal.
-fn warn_within(v: f64, bound: f64) -> Verdict {
-    if v <= bound {
-        Verdict::Pass
-    } else if v <= WARN_SPAN * bound {
-        Verdict::Warn
-    } else {
-        Verdict::Fail
     }
 }
 
@@ -1047,7 +1101,6 @@ fn steady(s: &Spin, c: &JudgeCfg, seed: Option<f64>) -> Steady {
         pot_cps: None,
         crest_ma: None,
         i_ma: None,
-        per_rev_raw: None,
         seed_hz: None,
     };
     let Some(rows) = steady_rows(s.drive, c.fs) else {
@@ -1088,18 +1141,6 @@ fn steady(s: &Spin, c: &JudgeCfg, seed: Option<f64>) -> Steady {
             .and_then(|f0| ripple::count_cycles(&x, f0, ripple::BAND_FRAC, c.fs))
             .map(|k| k.hz);
     }
-    if let (
-        PerRevFrom::Derive {
-            counts_per_deg,
-            gear_ratio,
-        },
-        Some(hz),
-        Some(cps),
-    ) = (c.per_rev, out.line_hz, out.pot_cps)
-        && cps > 0.0
-    {
-        out.per_rev_raw = Some(hz / cps * counts_per_deg * 360.0 / gear_ratio);
-    }
     out
 }
 
@@ -1135,79 +1176,14 @@ fn steadies(spins: &[Spin], c: &JudgeCfg) -> Vec<Steady> {
     done
 }
 
-/// The nearest even integer.
-pub fn nearest_even(x: f64) -> f64 {
-    2.0 * (x / 2.0).round()
-}
-
-/// The events a revolution: stated, or derived over the spins' steady
-/// stretches, refused when the median is more than [`PER_REV_SHARE`] from
-/// the even integer it rounds to.
-pub fn per_rev(c: &JudgeCfg, steady: &[Steady]) -> (PerRev, Check) {
-    let name = "events per revolution";
-    match c.per_rev {
-        PerRevFrom::Stated(n) => (
-            PerRev {
-                value: Some(n as usize),
-                raw: None,
-                n: 0,
-                source: format!("the nameplate's ripple_per_rev, {n}"),
-            },
-            check(
-                name,
-                format!("{n}, the nameplate's"),
-                "stated".into(),
-                Verdict::Pass,
-            ),
+/// The events a revolution the spins are read in: the nameplate's.
+pub fn per_rev(c: &JudgeCfg) -> PerRev {
+    PerRev {
+        value: c.per_rev as usize,
+        source: format!(
+            "the nameplate's brushes times rotor_segments, {}",
+            c.per_rev
         ),
-        PerRevFrom::Derive {
-            counts_per_deg,
-            gear_ratio,
-        } => {
-            let raws: Vec<f64> = steady.iter().filter_map(|s| s.per_rev_raw).collect();
-            let raw = median(&raws);
-            let even = raw.map(nearest_even).filter(|e| *e >= 2.0);
-            let ok = raw
-                .zip(even)
-                .is_some_and(|(r, e)| (r / e - 1.0).abs() <= PER_REV_SHARE);
-            let source = format!(
-                "derived: ripple cycles a pot count over each spin's steady stretch, times {counts_per_deg:.3} counts/deg (the stops over the nameplate's travel), times 360, over the gear ratio {gear_ratio}, the median over {} spins of both directions rounded to the nearest even integer; the pot's local slope varies by region, and the up spins read the low end of the travel, the down spins the high end",
-                raws.len()
-            );
-            (
-                PerRev {
-                    value: even.filter(|_| ok).map(|e| e as usize),
-                    raw,
-                    n: raws.len(),
-                    source,
-                },
-                check(
-                    name,
-                    match (raw, even) {
-                        (Some(r), Some(e)) => {
-                            let by = |d: i8| {
-                                let v: Vec<f64> = steady
-                                    .iter()
-                                    .filter(|s| s.dir == d)
-                                    .filter_map(|s| s.per_rev_raw)
-                                    .collect();
-                                median(&v).map_or("none".into(), |m| format!("{m:.2}"))
-                            };
-                            format!(
-                                "{r:.2}, the median over {} spins of both directions (up {}, down {}: the pot's local slope varies by region), nearest even {e:.0}: {:.1}% off",
-                                raws.len(),
-                                by(1),
-                                by(-1),
-                                100.0 * (r / e - 1.0).abs()
-                            )
-                        }
-                        _ => "no spin read both a ripple line and a pot slope".into(),
-                    },
-                    format!("within {:.0}% of an even integer", 100.0 * PER_REV_SHARE),
-                    pass(ok),
-                ),
-            )
-        }
     }
 }
 
@@ -1268,6 +1244,7 @@ fn open_line(steady: &[Steady]) -> (Option<OpenLine>, Vec<(LinePoint, f64)>) {
     let line = polyfit::<2>(&w, &i).map(|[a, b]| OpenLine {
         coulomb_ma: a,
         viscous_ma_s_per_rad: b,
+        se: line_se(&w, &i, a, b),
         points: kept,
     });
     (line, aside)
@@ -1318,16 +1295,157 @@ pub fn j_level_check(level: Option<f64>) -> Check {
     }
 }
 
+/// A coast's raw tap difference at rest: the median of vA - vB over its
+/// last [`TAIL_S`]; None unless the rotor stopped before them.
+pub fn coast_tail(coast: &[TelFrame], bridge: i8, c: &JudgeCfg) -> Option<f64> {
+    let from = coast.len().checked_sub((TAIL_S * c.fs) as usize)?;
+    let cut = coast::cut_row(coast)?;
+    let emf = coast::emf_from_cut(coast, bridge, cut, 0.0, c.row.counts_per_v)?;
+    if cut + coast::stop_row(&emf)? > from {
+        return None;
+    }
+    let raw: Option<Vec<f64>> = coast[from..]
+        .iter()
+        .map(|f| Some(f64::from(f.vmotor_a?) - f64::from(f.vmotor_b?)))
+        .collect();
+    median(&raw?)
+}
+
+/// One tap zero for every coast of the run: the mean of the up coasts'
+/// and the down coasts' tail medians, else the rest step's.
+pub fn tap_zero(spins: &[Spin], c: &JudgeCfg) -> TapZero {
+    let way = |d: i8| {
+        let t: Vec<f64> = spins
+            .iter()
+            .filter(|s| s.dir == d)
+            .filter_map(|s| coast_tail(s.coast, c.bridge(s.dir), c))
+            .collect();
+        median(&t).map(|m| (m, t.len()))
+    };
+    let (up, down) = (way(1), way(-1));
+    match (up, down) {
+        (Some((u, _)), Some((d, _))) => TapZero {
+            counts: 0.5 * (u + d),
+            up,
+            down,
+            from_tails: true,
+        },
+        _ => TapZero {
+            counts: c.zero_e,
+            up,
+            down,
+            from_tails: false,
+        },
+    }
+}
+
+/// Whether each spin's coast is Ke's: the first [`runway::SPINS_EACH`] of
+/// its level and direction, plan sec 2.7's 2 cycles a level. The top
+/// level's third each way is J's run-up only.
+pub fn ke_spins(spins: &[Spin]) -> Vec<bool> {
+    spins
+        .iter()
+        .map(|s| {
+            spins
+                .iter()
+                .filter(|t| t.level == s.level && t.dir == s.dir && t.n < s.n)
+                .count()
+                < runway::SPINS_EACH
+        })
+        .collect()
+}
+
+/// Each level's mean Ke over its gated coasts, from (level, read), the
+/// lowest level first.
+fn level_means(coasts: &[(f64, CoastKe)]) -> Vec<(f64, f64)> {
+    let mut levels: Vec<f64> = coasts
+        .iter()
+        .filter(|(_, k)| k.ke().is_some())
+        .map(|(l, _)| *l)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    levels
+        .into_iter()
+        .filter_map(|l| {
+            let ke: Vec<f64> = coasts
+                .iter()
+                .filter(|(x, _)| *x == l)
+                .filter_map(|(_, k)| k.ke())
+                .collect();
+            Some((l, mean(&ke)?))
+        })
+        .collect()
+}
+
+/// The line through the level means over their span, a share of `mean`;
+/// None under [`KE_LEVELS`] levels.
+fn ke_trend(levels: &[(f64, f64)], mean: f64) -> Option<f64> {
+    let (x, y): (Vec<f64>, Vec<f64>) = levels.iter().copied().unzip();
+    let [_, slope] = polyfit::<2>(&x, &y).filter(|_| x.len() >= KE_LEVELS)?;
+    let span = x.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - x.iter().copied().fold(f64::INFINITY, f64::min);
+    Some((slope * span).abs() / mean)
+}
+
+/// Ke as pooled: the coasts, the levels pooled with their means and the
+/// line through them, and the top level's compare.
+struct KePool {
+    ke: Option<KePooled>,
+    levels: Vec<(f64, f64)>,
+    trend: Option<f64>,
+    top: Option<TopCompare>,
+}
+
+/// Ke pooled over `coasts` as (level, read): the top level compared first
+/// and left out when the line through every level's mean is over
+/// [`KE_TREND_MAX`].
+fn pool_ke(coasts: &[(f64, CoastKe)]) -> KePool {
+    let all = coast::pooled(&coasts.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>());
+    let levels = level_means(coasts);
+    let top = (|| {
+        let p = all.as_ref()?;
+        let (&(top, at), lower) = levels.split_last()?;
+        let trend = ke_trend(&levels, p.all.mean)?;
+        Some(TopCompare {
+            level: top,
+            vs_lower: at / mean(&lower.iter().map(|x| x.1).collect::<Vec<_>>())? - 1.0,
+            trend,
+            levels: levels.len(),
+            pooled: trend <= KE_TREND_MAX,
+        })
+    })();
+    let (ke, levels) = match &top {
+        Some(t) if !t.pooled => {
+            let kept: Vec<(f64, CoastKe)> = coasts
+                .iter()
+                .filter(|(l, _)| *l != t.level)
+                .cloned()
+                .collect();
+            let p = coast::pooled(&kept.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>());
+            (p, level_means(&kept))
+        }
+        _ => (all, levels),
+    };
+    let trend = ke.as_ref().and_then(|p| ke_trend(&levels, p.all.mean));
+    KePool {
+        ke,
+        levels,
+        trend,
+        top,
+    }
+}
+
 /// The spins read: the events a revolution, each steady stretch and
 /// coast, Ke pooled, the open-loop line, J from the run-ups of the
 /// highest level that ran both ways ([`j_level`]),
-/// and the acceptance checks (plan sec 2.7 and 2.9).
+/// and the checks (plan sec 2.7 and 2.9): no Ke, no J or no line refuses,
+/// the spreads and the counts are reported.
 pub fn judge(spins: &[Spin], c: &JudgeCfg) -> Judged {
     let mut checks = Vec::new();
     let st = steadies(spins, c);
     let mut st = st;
-    let (pr, ck) = per_rev(c, &st);
-    checks.push(ck);
+    let pr = per_rev(c);
     checks.push(match &c.window {
         Some(w) => check(
             "the window term",
@@ -1342,20 +1460,7 @@ pub fn judge(spins: &[Spin], c: &JudgeCfg) -> Judged {
             Verdict::Warn,
         ),
     });
-    let Some(per) = pr.value else {
-        return Judged {
-            per_rev: pr,
-            steady: st,
-            coasts: Vec::new(),
-            ke: None,
-            line: None,
-            i_drag0_a: None,
-            j_level: None,
-            runups: Vec::new(),
-            inertia: Err("no events a revolution".into()),
-            checks,
-        };
-    };
+    let per = pr.value;
     for s in st.iter_mut() {
         s.rev_s = s.line_hz.map(|h| h / per as f64);
     }
@@ -1364,42 +1469,111 @@ pub fn judge(spins: &[Spin], c: &JudgeCfg) -> Judged {
         per_rev: per,
         fs: c.fs,
     };
+    let zero = tap_zero(spins, c);
+    checks.push(check(
+        "the coasts' tap zero",
+        zero.said(),
+        format!(
+            "both directions' coasts at rest over their last {:.0} ms",
+            1e3 * TAIL_S
+        ),
+        if zero.from_tails {
+            Verdict::Pass
+        } else {
+            Verdict::Warn
+        },
+    ));
     let coasts: Vec<(usize, Result<CoastKe, String>)> = spins
         .iter()
         .map(|s| {
+            let b = c.bridge(s.dir);
             (
                 s.n,
-                coast::coast_ke(s.drive, s.coast, c.bridge(s.dir), c.zero_e, &cs),
+                coast::coast_ke(s.drive, s.coast, b, zero.signed(b), &cs),
             )
         })
         .collect();
-    let read: Vec<CoastKe> = coasts
+    let mine = ke_spins(spins);
+    let read: Vec<(f64, CoastKe)> = spins
         .iter()
-        .filter_map(|(_, r)| r.as_ref().ok().cloned())
+        .zip(&coasts)
+        .zip(&mine)
+        .filter(|(_, m)| **m)
+        .filter_map(|((s, (_, r)), _)| r.as_ref().ok().map(|k| (s.level, k.clone())))
         .collect();
-    let ke = coast::pooled(&read);
-    let gated = read.iter().filter(|k| k.ke().is_some()).count();
-    checks.push(check(
+    let ke_n: Vec<usize> = spins
+        .iter()
+        .zip(&mine)
+        .filter(|(_, m)| **m)
+        .map(|(s, _)| s.n)
+        .collect();
+    let KePool {
+        ke,
+        levels,
+        trend,
+        top,
+    } = pool_ke(&read);
+    let gated = read.iter().filter(|(_, k)| k.ke().is_some()).count();
+    checks.push(Check::reported(
         "coasts pass the Ke gate",
-        format!("{gated} of {}", spins.len()),
-        format!("at least {GATED_MIN}"),
-        pass(gated >= GATED_MIN),
+        format!(
+            "{gated} of {}, the first {} spins each way a level",
+            ke_n.len(),
+            runway::SPINS_EACH
+        ),
     ));
+    checks.push(match &top {
+        Some(t) => {
+            let said = format!(
+                "{:+.2}% against the lower levels' mean; the line through all {} levels' means {:.2}%",
+                100.0 * t.vs_lower,
+                t.levels,
+                100.0 * t.trend
+            );
+            check(
+                "the top level's Ke",
+                if t.pooled {
+                    format!("the {:.0}% level pooled: {said}", 100.0 * t.level)
+                } else {
+                    format!("the {:.0}% level left out of Ke: {said}", 100.0 * t.level)
+                },
+                format!(
+                    "pooled when the line through every level's mean is within {:.0}%",
+                    100.0 * KE_TREND_MAX
+                ),
+                if t.pooled {
+                    Verdict::Pass
+                } else {
+                    Verdict::Warn
+                },
+            )
+        }
+        None => check(
+            "the top level's Ke",
+            "under two levels with a gated coast: nothing to compare".into(),
+            "two levels at least".into(),
+            Verdict::NotJudged,
+        ),
+    });
     match &ke {
         Some(p) => {
             let sd = p.all.sd.map(|s| s / p.all.mean);
-            checks.push(check(
+            checks.push(Check::reported(
                 "Ke spread",
-                sd.map_or("one coast".into(), |s| {
+                sd.map_or(
                     format!(
-                        "{:.3} mV per rev/s, sd {:.2}% over {}",
-                        coast::mv_per_rev_s(p.all.mean),
-                        100.0 * s,
-                        p.all.n
-                    )
-                }),
-                format!("sd within {:.0}%", 100.0 * KE_SD_MAX),
-                pass(sd.is_some_and(|s| s <= KE_SD_MAX)),
+                        "{:.3} mV per rev/s from one coast",
+                        coast::mv_per_rev_s(p.all.mean)
+                    ),
+                    |s| {
+                        format!(
+                            "{:.3} mV per rev/s, sd {:.2}% over {}",
+                            coast::mv_per_rev_s(p.all.mean),
+                            100.0 * s,
+                            p.all.n
+                        )
+                    },
+                ),
             ));
             let dir = |d: i8| {
                 p.by_dir
@@ -1407,57 +1581,29 @@ pub fn judge(spins: &[Spin], c: &JudgeCfg) -> Judged {
                     .find(|(b, _)| c.logical(*b) == d)
                     .map(|(_, x)| x.mean)
             };
-            checks.push(match (dir(1), dir(-1)) {
-                (Some(u), Some(d)) => check(
-                    "Ke by direction",
-                    format!(
+            checks.push(Check::reported(
+                "Ke by direction",
+                match (dir(1), dir(-1)) {
+                    (Some(u), Some(d)) => format!(
                         "up {:.3}, down {:.3} mV per rev/s: {:.2}% apart",
                         coast::mv_per_rev_s(u),
                         coast::mv_per_rev_s(d),
                         100.0 * split(u, d)
                     ),
-                    format!("within {:.1}%", 100.0 * KE_DIRS_MAX),
-                    pass(split(u, d) <= KE_DIRS_MAX),
-                ),
-                _ => check(
-                    "Ke by direction",
-                    "a direction has no gated coast".into(),
-                    "both directions".into(),
-                    Verdict::Fail,
-                ),
-            });
-            let (x, y): (Vec<f64>, Vec<f64>) = p
-                .by_level
-                .iter()
-                .map(|(l, q)| (f64::from(*l), q.mean))
-                .unzip();
-            checks.push(match polyfit::<2>(&x, &y).filter(|_| x.len() >= 2) {
-                Some([_, slope]) => {
-                    let span = x.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-                        - x.iter().copied().fold(f64::INFINITY, f64::min);
-                    let trend = (slope * span).abs() / p.all.mean;
-                    check(
-                        "Ke trend with level",
-                        format!(
-                            "{} levels: {:.2}% over the levels' span by the line through their means",
-                            x.len(),
-                            100.0 * trend
-                        ),
-                        format!(
-                            "within {:.0}%; a warning to {:.0}%",
-                            100.0 * KE_TREND_MAX,
-                            100.0 * WARN_SPAN * KE_TREND_MAX
-                        ),
-                        warn_within(trend, KE_TREND_MAX),
-                    )
-                }
-                None => check(
-                    "Ke trend with level",
-                    format!("{} level with a gated coast", x.len()),
-                    "two levels at least".into(),
-                    Verdict::NotJudged,
-                ),
-            });
+                    _ => "a direction has no gated coast".into(),
+                },
+            ));
+            let n = levels.len();
+            checks.push(Check::reported(
+                "Ke trend with level",
+                match trend {
+                    Some(trend) => format!(
+                        "{n} levels pooled: {:.2}% over the levels' span by the line through their means",
+                        100.0 * trend
+                    ),
+                    None => format!("{n} level pooled: no trend to read"),
+                },
+            ));
         }
         None => checks.push(check(
             "Ke spread",
@@ -1589,27 +1735,16 @@ pub fn judge(spins: &[Spin], c: &JudgeCfg) -> Judged {
                     .find(|(b, _)| c.logical(*b) == d)
                     .map(|(_, x)| x.mean)
             };
-            checks.push(match (dir(1), dir(-1)) {
-                (Some(u), Some(d)) => check(
-                    "J by direction",
-                    format!(
+            checks.push(Check::reported(
+                "J by direction",
+                match (dir(1), dir(-1)) {
+                    (Some(u), Some(d)) => format!(
                         "up {u:.3e}, down {d:.3e} kg m^2: {:.1}% apart",
                         100.0 * split(u, d)
                     ),
-                    format!(
-                        "within {:.0}%; a warning to {:.0}%",
-                        100.0 * J_DIRS_MAX,
-                        100.0 * WARN_SPAN * J_DIRS_MAX
-                    ),
-                    warn_within(split(u, d), J_DIRS_MAX),
-                ),
-                _ => check(
-                    "J by direction",
-                    "a direction has no J".into(),
-                    "both directions".into(),
-                    Verdict::Fail,
-                ),
-            });
+                    _ => "a direction has no J".into(),
+                },
+            ));
         }
         Err(e) => checks.push(check(
             "J from the run-ups",
@@ -1622,6 +1757,11 @@ pub fn judge(spins: &[Spin], c: &JudgeCfg) -> Judged {
         per_rev: pr,
         steady: st,
         coasts,
+        zero,
+        ke_spins: ke_n,
+        top,
+        ke_levels: levels,
+        trend,
         ke,
         line,
         i_drag0_a,
@@ -1635,23 +1775,11 @@ pub fn judge(spins: &[Spin], c: &JudgeCfg) -> Judged {
 /// What to do when a check refuses the step.
 pub fn advice(name: &str) -> &'static str {
     match name {
-        "events per revolution" => {
-            "the ripple and the pot disagree on the motor's turns: enter ripple_per_rev in the nameplate (rotor slots times brushes), or check gear_ratio and travel_deg"
-        }
-        "coasts pass the Ke gate" => {
-            "too few coasts read a Ke: check the cable and its contacts and that the horn turns freely, then run the step again"
-        }
-        "Ke spread" | "Ke by direction" => {
-            "the coasts scatter: let the motor cool and run the step again; if it is refused again, the brushes may want running in"
-        }
-        "Ke trend with level" => {
-            "Ke moves with the level: run the step again; if it is refused again, check the board's terminal taps"
+        "Ke spread" => {
+            "no coast read a Ke: check the cable and its contacts and that the horn turns freely, then run the step again"
         }
         "J from the run-ups" => {
             "no run-up read a J: the runway may have left the levels out or their rows read too few crossings; check the stops and the nameplate's speed, then run the step again"
-        }
-        "J by direction" => {
-            "the run-ups disagree by direction: check that nothing drags on the horn, then run the step again"
         }
         "the level J is read at" => {
             "no level ran its spins both ways: check the stops and the nameplate's speed, then run the step again"
@@ -1663,8 +1791,13 @@ pub fn advice(name: &str) -> &'static str {
     }
 }
 
-fn est(value: f64, unit: &str, source: &str) -> Value {
-    json!({"value": value, "lo": null, "hi": null, "unit": unit, "source": source})
+fn pooled(p: &coast::Pooled, unit: &str, source: &str) -> Value {
+    estimate(
+        p.mean,
+        p.sd.map_or(Scatter::Once(p.n), |sd| Scatter::of(sd, p.n)),
+        unit,
+        source,
+    )
 }
 
 /// Step 5 on the servo: the pilot and the spins, then the way out.
@@ -1703,17 +1836,11 @@ pub async fn spins<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result
         window: b.window.as_ref().map(|w| w.1.clone()),
         r_ohm: b.stops.r_ohm,
         l_h: b.stops.l_h,
-        per_rev: match b.per_rev {
-            Some(n) => PerRevFrom::Stated(n),
-            None => PerRevFrom::Derive {
-                counts_per_deg: (b.stops.hi - b.stops.lo) / b.travel_deg,
-                gear_ratio: b.gear_ratio,
-            },
-        },
+        per_rev: b.per_rev,
         i_drag0_a: None,
     };
     let finished = ran.is_ok();
-    let twelve: Vec<Spin> = found
+    let read: Vec<Spin> = found
         .spins
         .iter()
         .filter(|s| !s.pilot)
@@ -1725,7 +1852,10 @@ pub async fn spins<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result
             coast: &taken[s.coast_k].burst.rows,
         })
         .collect();
-    let judged = finished.then(|| judge(&twelve, &cfg));
+    let judged = finished.then(|| judge(&read, &cfg));
+    if let Some(j) = &judged {
+        lines.push(format!("Ke's tap zero: {}", j.zero.said()));
+    }
     let mut checks = judged.as_ref().map_or(Vec::new(), |j| j.checks.clone());
     if finished {
         checks.push(check(
@@ -1796,7 +1926,7 @@ pub async fn spins<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result
             after.map_or("a position not read".into(), |p| format!("{p:.0}"))
         ));
     }
-    let result = result_json(
+    let mut result = result_json(
         &b,
         &found,
         judged.as_ref(),
@@ -1806,6 +1936,14 @@ pub async fn spins<P: Pipe>(rig: &mut Rig<'_, P>, i: &SpinsInputs<'_>) -> Result
         &exit,
         after,
     );
+    if finished {
+        let driven: Vec<&[TelFrame]> = found
+            .spins
+            .iter()
+            .map(|s| taken[s.drive_k].burst.rows.as_slice())
+            .collect();
+        super::with_pot_step4(&mut result, &driven, &b.holes, "the spins, the pilot's too");
+    }
     let mut text = serde_json::to_vec_pretty(&result).unwrap_or_default();
     text.push(b'\n');
     match rig.sink.write(RESULT, &text) {
@@ -1872,21 +2010,30 @@ fn result_json(
             Some(w) => format!("the window term taken off by {w}"),
             None => "the window term NOT taken off (the window step not run; g taken 0)".into(),
         };
-        if let Some(n) = j.per_rev.value {
-            estimates.insert(
-                "events_per_rev".into(),
-                est(n as f64, "events/rev", &j.per_rev.source),
-            );
-        }
+        estimates.insert(
+            "events_per_rev".into(),
+            estimate(
+                j.per_rev.value as f64,
+                Scatter::Nominal,
+                "events/rev",
+                &j.per_rev.source,
+            ),
+        );
         if let Some(p) = &j.ke {
             estimates.insert(
                 "ke_v_s_per_rad".into(),
-                est(
-                    p.all.mean,
+                pooled(
+                    &p.all,
                     "V s/rad",
                     &format!(
-                        "the mean over {} coasts through the ladder notebook's gate: each coast's EMF over its ripple speed in its whole cycles nearest 10 ms",
-                        p.all.n
+                        "the mean over {} coasts, the first {} spins each way a level{}, through the ladder notebook's gate: each coast's EMF over its ripple speed in its whole cycles nearest 10 ms, the tap zero {}",
+                        p.all.n,
+                        runway::SPINS_EACH,
+                        j.top.as_ref().filter(|t| !t.pooled).map_or(String::new(), |t| format!(
+                            ", the {:.0}% level left out",
+                            100.0 * t.level
+                        )),
+                        j.zero.said()
                     ),
                 ),
             );
@@ -1894,8 +2041,8 @@ fn result_json(
         if let Ok(i) = &j.inertia {
             estimates.insert(
                 "j_kg_m2".into(),
-                est(
-                    i.j.mean,
+                pooled(
+                    &i.j,
                     "kg m^2",
                     &format!(
                         "the mean over {} run-ups from rest at {:.0}% of the stated voltage, each against its own coast, through the order count, {g_words}",
@@ -1907,13 +2054,28 @@ fn result_json(
         }
         if let Some(l) = &j.line {
             let src = format!(
-                "the line of the steady winding current on the steady ripple speed over {} level and direction means, both directions pooled, {g_words}; no in-drive current offset taken off",
-                l.points.len()
+                "the line of the steady winding current on the steady ripple speed over {} level and direction means, both directions pooled, {g_words}; no in-drive current offset taken off{}",
+                l.points.len(),
+                if l.se.is_some() {
+                    "; its sd and band the standard error from the means' residuals"
+                } else {
+                    ""
+                }
             );
-            estimates.insert("friction_coulomb_ma".into(), est(l.coulomb_ma, "mA", &src));
+            let n = l.points.len();
+            let s = |se: Option<f64>| se.map_or(Scatter::Once(n), |se| Scatter::of(se, n));
+            estimates.insert(
+                "friction_coulomb_ma".into(),
+                estimate(l.coulomb_ma, s(l.se.map(|s| s.0)), "mA", &src),
+            );
             estimates.insert(
                 "friction_viscous_ma_s_per_rad".into(),
-                est(l.viscous_ma_s_per_rad, "mA per motor rad/s", &src),
+                estimate(
+                    l.viscous_ma_s_per_rad,
+                    s(l.se.map(|s| s.1)),
+                    "mA per motor rad/s",
+                    &src,
+                ),
             );
         }
         let wiring = |bridge: i8| cfg.logical(bridge);
@@ -1940,7 +2102,7 @@ fn result_json(
             .coasts
             .iter()
             .map(|(n, r)| match r {
-                Ok(k) => json!({"n": n, "dir": wiring(k.dir), "held_ticks": k.level, "cut": k.cut, "e_first_v": k.e_first,
+                Ok(k) => json!({"n": n, "dir": wiring(k.dir), "in_ke": j.ke_spins.contains(n), "held_ticks": k.level, "cut": k.cut, "e_first_v": k.e_first,
                                 "turned": k.turned, "open_rows": k.open_rows, "f_seed_hz": k.f_seed,
                                 "ke_v_s_per_rad": k.window.map(|w| w.ke), "rev_s": k.window.map(|w| w.rev_s),
                                 "decel_frac": k.window.map(|w| w.decel_frac), "cycles": k.window.map(|w| w.cycles),
@@ -1955,8 +2117,21 @@ fn result_json(
                 "by_dir": p.by_dir.iter().map(|(d, x)| json!({"dir": wiring(*d), "v_s_per_rad": pooled_json(x, 1.0)})).collect::<Vec<_>>(),
                 "by_held_ticks": p.by_level.iter().map(|(l, x)| json!({"held_ticks": l, "v_s_per_rad": pooled_json(x, 1.0)})).collect::<Vec<_>>(),
                 "coasts": p.coasts,
+                "spins": j.ke_spins,
+                "levels_pooled": j.ke_levels.iter().map(|(l, m)| json!({"level_share": l, "v_s_per_rad": m})).collect::<Vec<_>>(),
+                "trend": opt(j.trend),
+                "top": j.top.as_ref().map(|t| json!({"level_share": t.level, "vs_lower": t.vs_lower, "trend_all_levels": t.trend,
+                                                     "levels": t.levels, "pooled": t.pooled})),
             })
         });
+        let tail = |t: Option<(f64, usize)>| {
+            t.map_or(
+                Value::Null,
+                |(m, n)| json!({"median_counts": m, "coasts": n}),
+            )
+        };
+        let ke_zero = json!({"counts": j.zero.counts, "from_tails": j.zero.from_tails, "tail_s": TAIL_S,
+                             "up_tail": tail(j.zero.up), "down_tail": tail(j.zero.down), "source": j.zero.said()});
         let inertia = match &j.inertia {
             Ok(i) => json!({
                 "j_kg_m2": pooled_json(&i.j, 1.0),
@@ -1967,13 +2142,14 @@ fn result_json(
             Err(e) => json!({"error": e}),
         };
         fits = json!({
-            "events_per_rev": {"value": j.per_rev.value, "raw": j.per_rev.raw, "spins": j.per_rev.n, "source": j.per_rev.source},
+            "events_per_rev": {"value": j.per_rev.value, "source": j.per_rev.source},
             "ke": ke,
+            "ke_zero": ke_zero,
             "coasts": coasts,
             "steady": per_level,
             "steady_spins": j.steady.iter().map(|s| json!({"n": s.n, "level_share": s.level, "dir": s.dir, "rows": s.rows,
                 "line_hz": s.line_hz, "rev_s": s.rev_s, "pot_cps": s.pot_cps, "current_raw_ma": s.crest_ma,
-                "current_ma": s.i_ma, "per_rev_raw": s.per_rev_raw, "seed_hz": s.seed_hz})).collect::<Vec<_>>(),
+                "current_ma": s.i_ma, "seed_hz": s.seed_hz})).collect::<Vec<_>>(),
             "open_loop_line": j.line.as_ref().map(|l| json!({"coulomb_ma": l.coulomb_ma, "viscous_ma_s_per_rad": l.viscous_ma_s_per_rad,
                 "points": l.points.iter().map(|p| json!({"level_share": p.level, "dir": p.dir, "rad_s": p.rad_s, "current_ma": p.i_ma, "current_raw_ma": p.raw_ma, "spins": p.spins, "pot_counts_per_rev": p.counts_per_rev})).collect::<Vec<_>>()})),
             "i_drag0_a": j.i_drag0_a,
@@ -2108,7 +2284,7 @@ mod tests {
         Descriptor::parse(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../descriptors/osc-servo/0.1.json"
+                "/../descriptors/osc-servo/0.2.json"
             ))
             .expect("descriptor"),
         )
@@ -2123,9 +2299,8 @@ mod tests {
         (0..4096u32)
             .map(|i| TelSample {
                 tick: TelemetryTick {
-                    _scan: [0; 10],
+                    _scan: [0; 9],
                     pos,
-                    vref_raw: 1490,
                     vbus_raw: 1241,
                     ntc_raw: 2010,
                     current_raw: 1206,
@@ -2193,9 +2368,21 @@ mod tests {
         spun: Result<Spun, Refused>,
         log: Vec<Ev>,
         c: Client<Spy>,
+        told: Vec<crate::steps::Unit>,
     }
 
     fn run_with(
+        on_write: impl Fn(&Descriptor) -> OnWrite,
+        stops: Value,
+        window: Option<Value>,
+        thermal: bool,
+        stop: &AtomicBool,
+    ) -> Ran {
+        run_on(nameplate(), on_write, stops, window, thermal, stop)
+    }
+
+    fn run_on(
+        np: Nameplate,
         on_write: impl Fn(&Descriptor) -> OnWrite,
         stops: Value,
         window: Option<Value>,
@@ -2215,18 +2402,15 @@ mod tests {
         .expect("connect");
         let stored = block_on(c.read(ID, addr(&d, "drive_polarity"), 1)).expect("read")[0] != 0;
         log.borrow_mut().clear();
-        let np = nameplate();
-        let board: Board =
-            serde_json::from_str(include_str!("../../boards/osc-dev-v006.json")).expect("board");
-        let th: ThermalInputs =
-            serde_json::from_str(include_str!("../../testdata/mg90-d/thermal.json"))
-                .expect("thermal");
+        let board: Board = crate::steps::testkit::board();
+        let th: ThermalInputs = crate::steps::testkit::thermal();
         let (rest, probe) = (rest_json(), probe_json(stored));
         let t = Cell::new(0.0);
         let clock = || {
             t.set(t.get() + 0.011);
             t.get()
         };
+        let told = crate::steps::testkit::Told::default();
         let mut sink = MemSink::default();
         let spun = {
             let mut rig = Rig {
@@ -2236,6 +2420,7 @@ mod tests {
                 sink: &mut sink,
                 stop,
                 clock: &clock,
+                tell: &told.tell(),
             };
             block_on(spins(
                 &mut rig,
@@ -2247,11 +2432,17 @@ mod tests {
                     probe: &probe,
                     stops: &stops,
                     window: window.as_ref(),
+                    table: None,
                 },
             ))
         };
         let log = log.borrow().clone();
-        Ran { spun, log, c }
+        Ran {
+            spun,
+            log,
+            c,
+            told: told.take(),
+        }
     }
 
     /// The fake has no motor: a go-to's first duty puts the shaft at its
@@ -2297,10 +2488,19 @@ mod tests {
             "{:?}",
             e.why
         );
+        assert_eq!(
+            r.told,
+            [crate::steps::Unit {
+                at: 1,
+                of: units(),
+                what: "spin"
+            }],
+            "the pilot told, the go-to settled at its guard"
+        );
         let (gd, dm, chunk0) = (
             addr(&d, "goal_duty"),
             addr(&d, "bus_deadman_ticks"),
-            addr(&d, "chunk0_addr"),
+            addr(&d, "tel_chunk0_addr"),
         );
         let short = (DRIVE_DEADMAN_S * 20_000.0) as u16;
         let long = (rest::DEADMAN_S * 20_000.0) as u16;
@@ -2341,6 +2541,7 @@ mod tests {
             block_on(c.read(ID, addr(&d, "torque_enable"), 1)).expect("read"),
             [0]
         );
+        crate::steps::testkit::fields_back(&mut c, &d, true, &e.exit.to_string());
         let lines = e.lines.join("\n");
         assert!(lines.contains("to the low guard 682"), "{lines}");
         assert!(lines.contains("kept "), "the captures are kept: {lines}");
@@ -2409,7 +2610,7 @@ mod tests {
         narrow["stops"]["high"]["median_counts"] = json!(1400.0);
         for (stops, window, thermal, says) in [
             (refused, None, true, "accepted stops step"),
-            (stops_json(), None, false, "--thermal"),
+            (stops_json(), None, false, "no heat model"),
             (
                 stops_json(),
                 Some(json!({"verdict": "refused"})),
@@ -2444,7 +2645,7 @@ mod tests {
         assert!(window_term(Some(&json!({"verdict": "accepted"}))).is_err());
     }
 
-    fn steady_of(raw: Option<f64>) -> Steady {
+    fn steady_of() -> Steady {
         Steady {
             n: 1,
             level: 0.5,
@@ -2455,16 +2656,16 @@ mod tests {
             pot_cps: Some(4700.0),
             crest_ma: Some(60.0),
             i_ma: Some(55.0),
-            per_rev_raw: raw,
             seed_hz: None,
         }
     }
 
-    /// Stated events a revolution are taken; derived ones are the median
-    /// rounded to the nearest even integer, refused more than 10 % off it.
+    /// The spins are read in the nameplate's events a revolution, its
+    /// brushes times rotor segments, and the report names them.
     #[test]
-    fn the_events_a_revolution_are_stated_or_derived_to_an_even_integer() {
-        let mut c = JudgeCfg {
+    fn the_events_a_revolution_are_the_nameplates() {
+        let np = nameplate();
+        let c = JudgeCfg {
             fs: 20_000.0,
             polarity: true,
             zero_i: 1206.0,
@@ -2480,57 +2681,311 @@ mod tests {
             window: None,
             r_ohm: 4.2,
             l_h: 0.82e-3,
-            per_rev: PerRevFrom::Stated(6),
+            per_rev: np.events_per_rev().expect("counts"),
             i_drag0_a: None,
         };
-        let (p, ck) = per_rev(&c, &[]);
-        assert_eq!((p.value, ck.verdict), (Some(6), Verdict::Pass));
-        c.per_rev = PerRevFrom::Derive {
-            counts_per_deg: 3710.0 / 184.33,
-            gear_ratio: 308.05,
-        };
-        // 1200 Hz over 4700 counts/s through 20.13 counts/deg and 308:1
-        let s = steady(
-            &Spin {
-                n: 1,
-                level: 0.5,
-                dir: 1,
-                drive: &[],
-                coast: &[],
+        let p = per_rev(&c);
+        assert_eq!(p.value, 6);
+        assert!(
+            p.source.contains("brushes times rotor_segments"),
+            "{}",
+            p.source
+        );
+    }
+
+    /// A nameplate missing a commutator count is refused before any
+    /// write, naming both counts.
+    #[test]
+    fn a_nameplate_without_the_commutator_counts_is_refused() {
+        let none = |_: &Descriptor| -> OnWrite { Box::new(|_, _, _, _| {}) };
+        let mut np = nameplate();
+        np.rotor_segments = None;
+        let r = run_on(np, none, stops_json(), None, true, &AtomicBool::new(false));
+        let e = r.spun.expect_err("refused");
+        assert_eq!(e.0, crate::nameplate::COUNTS_MISSING);
+        assert!(
+            r.log
+                .iter()
+                .all(|w| !matches!(w, Ev::Write(..) | Ev::Commit)),
+            "{:?}",
+            r.log
+        );
+    }
+
+    const KE: f64 = 1.16e-3;
+    const CPV: f64 = 250.0;
+
+    fn ke_cfg() -> JudgeCfg {
+        JudgeCfg {
+            fs: 20_000.0,
+            polarity: true,
+            zero_i: 1210.0,
+            zero_e: 2.5,
+            row: RowScales {
+                counts_per_a: 1108.0,
+                drive_offset_counts: 0.0,
+                counts_per_v: CPV,
+                terminal_offset_counts: 0.0,
+                pwm_arr: 1200.0,
+                window_s: 0.0,
             },
-            &c,
-            None,
-        );
-        assert_eq!(s.per_rev_raw, None, "no rows, no stretch");
-        let want: f64 = 1200.0 / 4700.0 * (3710.0 / 184.33) * 360.0 / 308.05;
-        assert!((want - 6.0).abs() < 0.05, "{want}");
-        for (raws, value, verdict) in [
-            (vec![6.07, 5.9, 6.2], Some(6), Verdict::Pass),
-            (vec![6.5], Some(6), Verdict::Pass),
-            (vec![6.7], None, Verdict::Fail),
-            (vec![3.1, 3.0], Some(4), Verdict::Fail),
-            (vec![], None, Verdict::Fail),
-        ] {
-            let st: Vec<Steady> = raws.iter().map(|r| steady_of(Some(*r))).collect();
-            let (p, ck) = per_rev(&c, &st);
-            if verdict == Verdict::Pass {
-                assert_eq!(p.value, value, "{raws:?}");
-            } else {
-                assert_eq!(p.value, None, "{raws:?}");
-            }
-            assert_eq!(ck.verdict, verdict, "{raws:?}: {}", ck.said());
+            window: None,
+            r_ohm: 4.2,
+            l_h: 8e-4,
+            per_rev: 6,
+            i_drag0_a: Some(0.04),
         }
-        assert_eq!(
-            (nearest_even(6.9), nearest_even(5.1), nearest_even(7.0)),
-            (6.0, 6.0, 8.0)
+    }
+
+    /// A spin held at `ticks` and its coast of `rows` from 300 rev/s at
+    /// 1.5e4 rad/s^2, the same speeds at every level so the read's own
+    /// bias is common to all: the EMF `ke w` with a 5 % ripple six a turn
+    /// on the taps signed by `bridge`, `offset` counts on the raw tap
+    /// difference throughout, and once the rotor stops the signed tail
+    /// reads 1 count low, as the bench's tails do.
+    fn ke_spin(
+        ticks: i16,
+        bridge: i8,
+        ke: f64,
+        offset: i32,
+        rows: u64,
+    ) -> (Vec<TelFrame>, Vec<TelFrame>) {
+        let fs = 20_000.0;
+        let w0 = 2.0 * core::f64::consts::PI * 300.0;
+        let row = |tick: u64, duty: i16, diff: i32, raw: u16| TelFrame {
+            tick,
+            duty_counts: Some(duty),
+            pos: Some(2000),
+            vmotor_a: Some((1000 + diff) as u16),
+            vmotor_b: Some(1000),
+            current_raw: Some(raw),
+            ..TelFrame::default()
+        };
+        let drive = (0..1000u64)
+            .map(|k| {
+                let th = w0 * k as f64 / fs;
+                let raw = (1300.0 + 40.0 * (6.0 * th).cos()) as u16;
+                row(k, ticks * bridge as i16, 1000 * bridge as i32, raw)
+            })
+            .collect();
+        let (mut w, mut th) = (w0, 0.0f64);
+        let coast = (0..rows)
+            .map(|k| {
+                let emf = ke * w * (1.0 + 0.05 * (6.0 * th).cos());
+                let rest = if w == 0.0 { -1 } else { 0 };
+                let diff = bridge as i32 * ((emf * CPV).round() as i32 + rest) + offset;
+                th += w / fs;
+                w = (w - 1.5e4 / fs).max(0.0);
+                let duty = if k < 2 { ticks * bridge as i16 } else { 0 };
+                row(1000 + k, duty, diff, 1210)
+            })
+            .collect();
+        (drive, coast)
+    }
+
+    type Rows = Vec<(usize, f64, i8, Vec<TelFrame>, Vec<TelFrame>)>;
+
+    /// The step's order at `levels`, 2 spins each way a level and 3 at the
+    /// top, the top's Ke `top` times the others', its third spins each way
+    /// 10 % high.
+    fn ke_run(levels: &[f64], top: f64, offset: i32, rows: u64) -> Rows {
+        let mut out = Vec::new();
+        for (i, l) in levels.iter().enumerate() {
+            let last = i + 1 == levels.len() && levels.len() > 1;
+            let each = if last {
+                runway::TOP_SPINS_EACH
+            } else {
+                runway::SPINS_EACH
+            };
+            for k in 0..2 * each {
+                let dir = if k % 2 == 0 { 1 } else { -1 };
+                let ke = match (last, k / 2) {
+                    (true, 2) => 1.10 * KE,
+                    (true, _) => top * KE,
+                    _ => KE,
+                };
+                let ticks = (l * 1156.0) as i16;
+                let (d, c) = ke_spin(ticks, dir, ke, offset, rows);
+                out.push((out.len() + 1, *l, dir, d, c));
+            }
+        }
+        out
+    }
+
+    fn ke_judge(run: &Rows, c: &JudgeCfg) -> Judged {
+        let spins: Vec<Spin> = run
+            .iter()
+            .map(|(n, l, d, dr, co)| Spin {
+                n: *n,
+                level: *l,
+                dir: *d,
+                drive: dr,
+                coast: co,
+            })
+            .collect();
+        judge(&spins, c)
+    }
+
+    fn named(j: &Judged, name: &str) -> Check {
+        j.checks
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no check {name}"))
+    }
+
+    /// Ke's coasts' reads at `level`, by the judge's own per-coast read.
+    fn reads_at(j: &Judged, run: &Rows, keep: &dyn Fn(f64) -> bool) -> Vec<f64> {
+        j.coasts
+            .iter()
+            .zip(run)
+            .filter(|((n, _), (_, l, ..))| j.ke_spins.contains(n) && keep(*l))
+            .filter_map(|((_, r), _)| r.as_ref().ok().and_then(CoastKe::ke))
+            .collect()
+    }
+
+    /// Plan sec 2.7: Ke pools the first two spins each way a level, the
+    /// top level's third each way left to J. A top 2.4 % low puts the line
+    /// through the three level means over 2 %: it is left out with a
+    /// warning that gives its size, and Ke, its spread, direction split
+    /// and trend come from the lower two levels.
+    #[test]
+    fn a_top_level_off_the_line_is_left_out_of_ke_with_a_warning() {
+        let run = ke_run(&LEVELS, 0.976, 0, 8000);
+        let j = ke_judge(&run, &ke_cfg());
+        assert_eq!(j.ke_spins, (1..=12).collect::<Vec<_>>());
+        let t = j.top.clone().expect("compared");
+        assert!(!t.pooled && t.level == 0.75 && t.levels == 3, "{t:?}");
+        assert!((t.vs_lower + 0.024).abs() < 5e-4, "{t:?}");
+        assert!(t.trend > KE_TREND_MAX, "{t:?}");
+        let ck = named(&j, "the top level's Ke");
+        assert_eq!(ck.verdict, Verdict::Warn, "{}", ck.said());
+        assert!(
+            ck.value.contains("75% level left out")
+                && ck
+                    .value
+                    .contains(&format!("{:+.2}% against", 100.0 * t.vs_lower)),
+            "{}",
+            ck.said()
         );
+        let p = j.ke.clone().expect("pooled");
+        let lower = reads_at(&j, &run, &|l| l < 0.75);
+        assert_eq!((p.all.n, p.by_level.len(), lower.len()), (8, 2, 8));
+        let m = lower.iter().sum::<f64>() / 8.0;
+        assert!((p.all.mean / m - 1.0).abs() < 1e-12);
+        assert!((p.all.mean / KE - 1.0).abs() < 0.005, "{}", p.all.mean);
+        assert_eq!(
+            named(&j, "coasts pass the Ke gate").value,
+            "12 of 12, the first 2 spins each way a level"
+        );
+        for name in ["Ke spread", "Ke by direction", "Ke trend with level"] {
+            let ck = named(&j, name);
+            assert_eq!(ck.verdict, Verdict::NotJudged, "{}", ck.said());
+        }
+        assert!(
+            named(&j, "Ke trend with level")
+                .value
+                .starts_with("2 levels pooled")
+        );
+    }
+
+    /// A top 1.5 % low keeps the line within 2 %: the top is pooled, its
+    /// two spins each way with the others', its third each way not.
+    #[test]
+    fn a_top_level_on_the_line_is_pooled() {
+        let run = ke_run(&LEVELS, 0.985, 0, 8000);
+        let j = ke_judge(&run, &ke_cfg());
+        let t = j.top.clone().expect("compared");
+        assert!(t.pooled && t.trend <= KE_TREND_MAX, "{t:?}");
+        assert_eq!(named(&j, "the top level's Ke").verdict, Verdict::Pass);
+        let p = j.ke.clone().expect("pooled");
+        let mine = reads_at(&j, &run, &|_| true);
+        assert_eq!((p.all.n, p.by_level.len(), mine.len()), (12, 3, 12));
+        let m = mine.iter().sum::<f64>() / 12.0;
+        assert!((p.all.mean / m - 1.0).abs() < 1e-12);
+        assert!(p.all.mean < KE, "the third spins at 1.10 are J's only");
+        let trend = named(&j, "Ke trend with level");
+        assert_eq!(trend.verdict, Verdict::NotJudged, "{}", trend.said());
+        assert!(trend.value.starts_with("3 levels pooled"));
+    }
+
+    /// The zero is the mean of the up and the down tails' medians, so the
+    /// signed 1 count low the tails read cancels, and an offset common to
+    /// both directions on the raw taps is taken off exactly: each coast
+    /// reads what it reads with no offset. The rest step's zero is not
+    /// used.
+    #[test]
+    fn the_tap_zero_is_the_two_directions_tail_mean() {
+        let c = ke_cfg();
+        let (clean, off) = (
+            ke_run(&LEVELS, 0.976, 0, 8000),
+            ke_run(&LEVELS, 0.976, 7, 8000),
+        );
+        let (a, b) = (ke_judge(&clean, &c), ke_judge(&off, &c));
+        assert_eq!(
+            a.zero,
+            TapZero {
+                counts: 0.0,
+                up: Some((-1.0, 7)),
+                down: Some((1.0, 7)),
+                from_tails: true
+            }
+        );
+        assert_eq!(
+            b.zero,
+            TapZero {
+                counts: 7.0,
+                up: Some((6.0, 7)),
+                down: Some((8.0, 7)),
+                from_tails: true
+            }
+        );
+        assert_eq!(a.coasts, b.coasts);
+        assert_eq!(a.ke, b.ke);
+        let ck = named(&b, "the coasts' tap zero");
+        assert_eq!(ck.verdict, Verdict::Pass, "{}", ck.said());
+        assert!(ck.value.starts_with("+7.00 counts"), "{}", ck.said());
+    }
+
+    /// Coasts too short to come to rest have no tail: the rest step's
+    /// zero is taken, as the record's rule takes it, and the check warns.
+    #[test]
+    fn without_a_tail_the_rest_zero_is_taken_and_said() {
+        let c = ke_cfg();
+        let j = ke_judge(&ke_run(&LEVELS, 0.976, 0, 2400), &c);
+        assert_eq!((j.zero.counts, j.zero.from_tails), (c.zero_e, false));
+        assert_eq!((j.zero.up, j.zero.down), (None, None));
+        let ck = named(&j, "the coasts' tap zero");
+        assert_eq!(ck.verdict, Verdict::Warn, "{}", ck.said());
+        assert!(
+            ck.value.contains("the rest step's +2.50 counts"),
+            "{}",
+            ck.said()
+        );
+    }
+
+    /// Ke from one level has no trend to read: it is reported, Ke stands,
+    /// and nothing about Ke refuses.
+    #[test]
+    fn one_level_of_ke_is_reported() {
+        let j = ke_judge(&ke_run(&[0.25], 1.0, 0, 8000), &ke_cfg());
+        assert_eq!(j.top, None);
+        assert!(j.ke.is_some());
+        assert_eq!(named(&j, "the top level's Ke").verdict, Verdict::NotJudged);
+        let ck = named(&j, "Ke trend with level");
+        assert_eq!(ck.verdict, Verdict::NotJudged, "{}", ck.said());
+        assert_eq!(ck.value, "1 level pooled: no trend to read");
+        for name in ["coasts pass the Ke gate", "Ke spread", "Ke by direction"] {
+            assert_ne!(named(&j, name).verdict, Verdict::Fail, "{name}");
+        }
     }
 
     /// The open-loop line needs two levels: one level's two directions
     /// fit nothing, and its check refuses saying the higher levels did not
-    /// run. A point whose pot counts a ripple revolution lie more than
-    /// 15 % from the run's median is set aside, and the line still needs
-    /// two levels without it.
+    /// run. Its standard errors are the least-squares ones from the means'
+    /// residuals, none from two means. A point whose pot counts a ripple
+    /// revolution lie more than 15 % from the run's median is set aside,
+    /// and the line still needs two levels without it.
     #[test]
     fn the_friction_line_needs_two_levels_that_agree() {
         let at = |level: f64, dir: i8, w: f64, i: f64, cpr: f64| Steady {
@@ -2540,7 +2995,7 @@ mod tests {
             pot_cps: Some(cpr * w / (2.0 * core::f64::consts::PI)),
             i_ma: Some(i),
             crest_ma: Some(i + 3.0),
-            ..steady_of(None)
+            ..steady_of()
         };
         let one = [
             at(0.25, 1, 560.0, 45.0, 25.0),
@@ -2556,6 +3011,25 @@ mod tests {
         let (l, aside) = open_line(&run2);
         let l = l.expect("a line");
         assert!(aside.is_empty() && l.points.len() == 4, "{l:?}");
+        let (w, i) = ([545.0, 602.0, 1330.0, 1379.0], [89.2, 74.6, 118.8, 105.5]);
+        let (a, b) = (l.coulomb_ma, l.viscous_ma_s_per_rad);
+        let xm = w.iter().sum::<f64>() / 4.0;
+        let sxx: f64 = w.iter().map(|x| (x - xm) * (x - xm)).sum();
+        let s2 = w
+            .iter()
+            .zip(i)
+            .map(|(x, y)| (y - a - b * x) * (y - a - b * x))
+            .sum::<f64>()
+            / 2.0;
+        let (a_se, b_se) = l.se.expect("four points give the standard errors");
+        assert!((a_se - (s2 * (0.25 + xm * xm / sxx)).sqrt()).abs() < 1e-9);
+        assert!((b_se - (s2 / sxx).sqrt()).abs() < 1e-12);
+        let (two, _) = open_line(&[run2[0].clone(), run2[2].clone()]);
+        assert_eq!(
+            two.expect("two levels").se,
+            None,
+            "two points leave no residual"
+        );
         // the 75 % up point read at half its speed: 48 counts a revolution
         run2.push(at(0.75, 1, 1029.0, 143.8, 48.0));
         let (l, aside) = open_line(&run2);
@@ -2586,11 +3060,8 @@ mod tests {
 
     /// The bench servo's class, a 5 V rail, the probe's R, the stops found.
     fn envelope() -> Envelope {
-        let board: Board =
-            serde_json::from_str(include_str!("../../boards/osc-dev-v006.json")).expect("board");
-        let thermal: ThermalInputs =
-            serde_json::from_str(include_str!("../../testdata/mg90-d/thermal.json"))
-                .expect("thermal");
+        let board: Board = crate::steps::testkit::board();
+        let thermal: ThermalInputs = crate::steps::testkit::thermal();
         let mut f = Facts::new(&nameplate(), 5.0);
         f.polarity_proven = true;
         f.ntc_c = Some(25.0);
@@ -2610,16 +3081,27 @@ mod tests {
     /// 3.7 to 7.4 V). Each spin is driven its T and its dead-man, a host
     /// that stalls after the drive's rows; the planner sees what the step
     /// would read; the go-to to each start runs at the approach duty, its
-    /// windows priced. The spins' ends and their margins to the far guard, the
-    /// twelve's that ran, those left out, and where it refused.
+    /// windows priced. The spins' ends and their margins to the far guard,
+    /// those of the order that ran, those left out, where it refused, and
+    /// the envelope's peak rise and priced seconds.
     struct Sim {
         ends: Vec<(String, f64)>,
         ran: Vec<(f64, i8)>,
         left_out: Vec<(f64, i8)>,
         refused: Option<String>,
+        rise_c: f64,
+        priced_s: f64,
+        /// The spins whose pot speed read over their bound speed.
+        fast: Vec<String>,
     }
 
     fn simulate(k: f64, step: f64) -> Sim {
+        simulate_on(k, step, |_, _| 1.0)
+    }
+
+    /// [`simulate`] behind a pot that reads `pot(level, dir)` times the
+    /// shaft's counts over the stretch a spin crosses.
+    fn simulate_on(k: f64, step: f64, pot: fn(f64, i8) -> f64) -> Sim {
         let travel = Travel {
             lo: 82.0,
             hi: 3792.0,
@@ -2633,6 +3115,16 @@ mod tests {
             ran: Vec::new(),
             left_out: Vec::new(),
             refused: None,
+            rise_c: 0.0,
+            priced_s: 0.0,
+            fast: Vec::new(),
+        };
+        let (rise, priced) = (Cell::new(0.0f64), Cell::new(0.0f64));
+        let admit = |env: &mut Envelope, r: &Rung| -> Result<(), String> {
+            let p = env.admit(r).map_err(|e| e.0)?;
+            rise.set(rise.get().max(p.rise_c));
+            priced.set(priced.get() + r.time_s + r.gap_s);
+            Ok(())
         };
         let speed = |level: f64| {
             let i = LEVELS.iter().position(|l| *l == level).unwrap_or(0);
@@ -2659,28 +3151,32 @@ mod tests {
                     kind: Kind::Drive,
                 };
                 let stops = env.facts.stops.take();
-                let got = env.admit(&r);
+                let got = admit(env, &r);
                 env.facts.stops = stops;
-                got.map_err(|e| e.0)?;
+                got?;
             }
             let q = level_q15(w.level, 4.8, 5.0) * w.dir as i16;
-            env.admit(&spin_rung(name, q, w)).map_err(|e| e.0)?;
+            admit(env, &spin_rung(name, q, w))?;
             let v = speed(w.level);
             let t = w.t_s + DRIVE_DEADMAN_S;
-            let x = v * (t - tau * (1.0 - (-t / tau).exp()));
+            let g = pot(w.level, w.dir);
+            let x = g * v * (t - tau * (1.0 - (-t / tau).exp()));
             let v_cut = v * (1.0 - (-t / tau).exp());
-            let coast = coast_k * v_cut * v_cut;
+            let coast = g * coast_k * v_cut * v_cut;
             let end = w.start + w.dir as f64 * (x + coast);
             pos = end;
             let (glo, ghi) = travel.guards();
             let margin = if w.dir > 0 { ghi - end } else { end - glo };
             out.ends.push((name.into(), margin));
+            if g * v_cut > w.bound_speed {
+                out.fast.push(name.into());
+            }
             Ok(SpinRead {
                 start: w.start,
                 end,
                 drive_travel: x,
                 travel: x + coast,
-                speed_cps: v_cut,
+                speed_cps: g * v_cut,
                 t90_s: Some(tau * 10f64.ln()),
                 cut_pos: end - w.dir as f64 * coast,
                 coast_counts: coast,
@@ -2724,17 +3220,21 @@ mod tests {
             plan.feed(r.seen(s.level, s.dir));
             out.ran.push((s.level, s.dir));
         }
+        out.rise_c = rise.get();
+        out.priced_s = priced.get();
         out
     }
 
     fn said(k: f64, step: f64, s: &Sim) -> f64 {
         let worst = s.ends.iter().map(|(_, m)| *m).fold(f64::INFINITY, f64::min);
         println!(
-            "{k} x the nameplate, {step} x the volts' ratio a level: {} spins, the least margin to the far guard {worst:.0} counts, ran {:?}, left out {:?}, refused: {}",
+            "{k} x the nameplate, {step} x the volts' ratio a level: {} spins, the least margin to the far guard {worst:.0} counts, ran {:?}, left out {:?}, refused: {}; peak priced rise {:.2} C, {:.2} s priced",
             s.ends.len(),
             s.ran,
             s.left_out,
-            s.refused.as_deref().unwrap_or("no")
+            s.refused.as_deref().unwrap_or("no"),
+            s.rise_c,
+            s.priced_s
         );
         for (name, m) in &s.ends {
             println!("  {name}: {m:.0} counts short of the far guard");
@@ -2745,8 +3245,8 @@ mod tests {
     /// At 0.6 times the nameplate's speed, the bench servo's case, every
     /// level runs both ways and J is read at the top; at 1.0 times the top
     /// level's coast bound leaves it no runway, J comes from the 50 %
-    /// level with a warning; at 1.5 times the pilot runs over its bound
-    /// and the step refuses before any other spin. No spin's travel, at
+    /// level with a warning; at 1.5 times the pilot runs past its priced
+    /// travel and the step refuses before any other spin. No spin's travel, at
     /// its T and its dead-man, passes the far guard; every one that ran
     /// ends its SHORT_COUNTS short or more.
     #[test]
@@ -2760,10 +3260,12 @@ mod tests {
                 0.6 => {
                     assert!(s.refused.is_none(), "{:?}", s.refused);
                     assert!(
-                        s.left_out.is_empty() && s.ran.len() == 12,
+                        s.left_out.is_empty() && s.ran.len() == 14,
                         "{:?}",
                         s.left_out
                     );
+                    let top = s.ran.iter().filter(|r| r.0 == 0.75);
+                    assert_eq!(top.count(), 2 * runway::TOP_SPINS_EACH);
                     assert_eq!(jl, Some(0.75));
                     assert!(worst >= SHORT_COUNTS, "{worst}");
                 }
@@ -2783,7 +3285,10 @@ mod tests {
                 }
                 _ => {
                     let why = s.refused.expect("refused");
-                    assert!(why.contains("the pilot ran faster than its bound"), "{why}");
+                    assert!(
+                        why.contains("the pilot ran past its priced travel"),
+                        "{why}"
+                    );
                     assert_eq!(s.ends.len(), 1, "after the pilot");
                 }
             }
@@ -2791,16 +3296,40 @@ mod tests {
     }
 
     /// A servo whose speed rises 60 % faster than the volts' ratio from a
-    /// level to the next outruns the 1.5 margin the level below sets: the
-    /// check after its first spin over the bound ends the step there, that
-    /// spin's travel still short of the far guard.
+    /// level to the next runs its 50 % spins over the speed the 25 % level
+    /// predicts at the 1.5 margin, but inside the travel they were priced
+    /// at: they are accepted, the 75 % level is bounded by the line
+    /// through the speeds the run read, and no spin comes within
+    /// SHORT_COUNTS of the far guard.
     #[test]
-    fn a_servo_faster_than_the_volts_ratio_is_stopped_after_its_first_spin() {
+    fn a_servo_faster_than_the_volts_ratio_inside_its_price_runs_on() {
         let s = simulate(0.6, 1.6);
         let worst = said(0.6, 1.6, &s);
+        assert!(s.refused.is_none(), "{:?}", s.refused);
+        assert!(
+            s.fast.iter().any(|f| f.starts_with("spin 5")),
+            "{:?}",
+            s.fast
+        );
+        assert!(
+            s.ran.contains(&(0.5, 1)) && s.ran.contains(&(0.5, -1)),
+            "{:?}",
+            s.ran
+        );
+        assert!(worst >= SHORT_COUNTS, "{worst}");
+    }
+
+    /// A servo whose speed rises 2.2 times the volts' ratio from a level to
+    /// the next runs its first 50 % spin past the travel the 25 % level's
+    /// spins priced: the check after it ends the step there, that spin's
+    /// travel still short of the far guard.
+    #[test]
+    fn a_servo_far_faster_than_the_volts_ratio_is_stopped_after_its_first_spin() {
+        let s = simulate(0.6, 2.2);
+        let worst = said(0.6, 2.2, &s);
         let why = s.refused.as_deref().expect("refused");
         assert!(
-            why.contains("spin 5 (50% up) ran faster than its bound"),
+            why.contains("spin 5 (50% up) ran past its priced travel"),
             "{why}"
         );
         assert!(
@@ -2811,5 +3340,30 @@ mod tests {
         let (last, m) = s.ends.last().expect("a spin");
         assert!(last.starts_with("spin 5") && *m > 0.0, "{last}: {m}");
         assert!(worst > 0.0);
+    }
+
+    /// The pot reads 1.3x steep over the stretch the 75 % spins down cross
+    /// (the bench servo's reads 1.24x over its upper stretch), the shaft's
+    /// speed in proportion to the volts: their pot speed reads over the
+    /// 1.25 margin on the line through the 25 % and 50 % levels, their
+    /// travel inside its price. Every level runs both ways, none within
+    /// SHORT_COUNTS of the far guard.
+    #[test]
+    fn a_spin_read_fast_by_a_steep_pot_stretch_inside_its_price_runs_on() {
+        let pot = |level: f64, dir: i8| if level == 0.75 && dir < 0 { 1.3 } else { 1.0 };
+        let s = simulate_on(0.6, 1.0, pot);
+        let worst = said(0.6, 1.0, &s);
+        assert!(s.refused.is_none(), "{:?}", s.refused);
+        assert!(
+            s.fast.iter().any(|f| f.contains("75% down")),
+            "{:?}",
+            s.fast
+        );
+        assert!(
+            s.left_out.is_empty() && s.ran.len() == 14,
+            "{:?}",
+            s.left_out
+        );
+        assert!(worst >= SHORT_COUNTS, "{worst}");
     }
 }

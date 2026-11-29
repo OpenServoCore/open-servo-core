@@ -15,14 +15,13 @@ use crate::calib::{self, GearClass};
 use crate::client::{Chain, Ping, Reply, StreamReply, TbReply};
 use crate::common::{self, Health, Identity};
 use crate::cyclic::Cycle;
-use crate::data_state::{self, DataState};
 use crate::descriptor::Descriptor;
 use crate::error::Error;
 use crate::mgmt::{self, CalTrace, Found, Uid};
 use crate::pipe::Pipe;
 use crate::pos_lut::{self, PosLut};
 use crate::session::{BusMode, LinkInfo};
-use crate::stamp::{self, Verdict};
+use crate::store_state::{self, StoreState};
 #[cfg(feature = "bench")]
 use crate::wire::EdgeDrain;
 
@@ -48,6 +47,14 @@ impl<P: Pipe> Client<P> {
 
     pub fn set_guard(&mut self, guard: Duration) {
         self.0.set_guard(guard);
+    }
+
+    pub fn set_resend(&mut self, on: bool) {
+        self.0.set_resend(on);
+    }
+
+    pub fn take_resent(&mut self) -> u32 {
+        self.0.take_resent()
     }
 
     pub fn ticks(&self, span: u32) -> Duration {
@@ -313,26 +320,12 @@ impl<P: Pipe> Client<P> {
         block_on(self.0.read_span(id, lo, hi))
     }
 
-    pub fn data_state(&mut self, id: Id, d: &Descriptor) -> Result<DataState, Error> {
-        block_on(data_state::read(&mut self.0, id, d))
+    pub fn store_state(&mut self, id: Id, d: &Descriptor) -> Result<StoreState, Error> {
+        block_on(store_state::read(&mut self.0, id, d))
     }
 
     pub fn gear_class(&mut self, id: Id, d: &Descriptor) -> Result<GearClass, Error> {
         block_on(calib::gear_class(&mut self.0, id, d))
-    }
-
-    /// The stamp of the set the servo holds now.
-    pub fn plant_stamp(&mut self, id: Id, d: &Descriptor) -> Result<u16, Error> {
-        block_on(stamp::compute(&mut self.0, id, d))
-    }
-
-    pub fn stamp_verdict(&mut self, id: Id, d: &Descriptor) -> Result<Verdict, Error> {
-        block_on(stamp::verdict(&mut self.0, id, d))
-    }
-
-    /// Stamp the live set; the firmware verifies it only with torque off.
-    pub fn restamp(&mut self, id: Id, d: &Descriptor) -> Result<u16, Error> {
-        block_on(stamp::restamp(&mut self.0, id, d))
     }
 
     /// The position table as the servo holds it (every page FETCHed) and its
@@ -345,8 +338,7 @@ impl<P: Pipe> Client<P> {
         block_on(pos_lut::state(&mut self.0, id, d))
     }
 
-    /// STORE, COMMIT and verify a position table; torque must be off. Never
-    /// stamps.
+    /// STORE, COMMIT and verify a position table; torque must be off.
     pub fn write_pos_lut(
         &mut self,
         id: Id,

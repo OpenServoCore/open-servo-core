@@ -18,7 +18,7 @@ use osc_servo_core::BaudRate;
 use osc_servo_core::budget::{self, Body, Events, Frame, PHASES, Regime};
 use osc_servo_core::kernel::{self, phase};
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_VELOCITY;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::{estimates, tick};
 use osc_servo_core::tel::{Chunk, Chunks};
 use rstest::rstest;
@@ -162,7 +162,6 @@ fn slow_stages_fit_at_budget_while_streaming() {
 /// TEL row and a bank or the TX lane's dearest step, with the health close
 /// where it can land and interrupt entry and exit.
 #[test]
-#[ignore = "OBSERVER is over at budget by budget::POT_TERM"]
 fn plain_phases_fit_at_budget_while_streaming() {
     let carried = Events {
         tel: true,
@@ -196,8 +195,9 @@ const ROW_COPY_TICKS_PER_BYTE: u32 = budget::TICKS_PER_US / 8;
 /// tick's row arms an exit and an entry behind the last at least.
 ///
 /// Two ticks bound the crest, apart: the scheduler's publish gate starts
-/// no burst on SPARE_A nor while a take is pending, so a refresh tick
-/// carries no row and a row rides no stage ahead of the fast step.
+/// a burst only on CONTROL or SPEED, never while a take is pending, so a
+/// refresh tick carries no row and a row rides no stage ahead of the fast
+/// step.
 #[test]
 fn the_tick_reads_its_scan_before_the_next_lands() {
     use budget::{
@@ -495,7 +495,7 @@ fn tel_burst_at(
     let rows = TEL_FRAMES * STREAM_SAMPLES_MAX as u16;
     let lane = KernelLane::at_budget(KernelLevel::AboveBus, motion);
     sim.set_kernel_lane(s, lane, start + 3 * rows as u64 * 50 + 10_000);
-    sim.host_send_at(start, &write_at(CHUNK0_ADDR, &c.to_le_bytes()));
+    sim.host_send_at(start, &write_at(TEL_CHUNK0_ADDR, &c.to_le_bytes()));
     sim.run_until(start + 2_000);
     sim.host_send_at(start + 2_000, &write_u16(TEL_COUNT, rows));
     let frames = sim
@@ -522,7 +522,6 @@ fn tel_six_fields_fit_at_rest_with_the_kernel_on_top() {
 /// at budget at 3M: every frame good, no row dropped, no body over the
 /// period.
 #[test]
-#[ignore = "OBSERVER is over at budget by budget::POT_TERM"]
 fn tel_twelve_byte_rows_fit_at_budget_while_stepping() {
     assert_eq!(SIX.row_bytes(), osc_servo_core::tel::ROW_BYTES_MAX);
     for k in 0..STARTS {
@@ -556,7 +555,7 @@ fn tel_rows_hold_one_ticks_values() {
         let lane = KernelLane::at_budget(KernelLevel::AboveBus, Motion::Moving);
         sim.set_kernel_lane(s, lane, start + 3 * rows as u64 * 50 + 10_000);
         sim.lose_tel_ticks(s, 40 + k as u32, 43 + k as u32);
-        sim.host_send_at(start, &write_at(CHUNK0_ADDR, &IDENT_RAIL.to_le_bytes()));
+        sim.host_send_at(start, &write_at(TEL_CHUNK0_ADDR, &IDENT_RAIL.to_le_bytes()));
         sim.run_until(start + 2_000);
         sim.host_send_at(start + 2_000, &write_u16(TEL_COUNT, rows));
         let frames: Vec<_> = sim
@@ -572,7 +571,9 @@ fn tel_rows_hold_one_ticks_values() {
             frames.len()
         );
         // Each synthesized tick's row is unique: a row matches at most one.
-        let ticks: Vec<Vec<u8>> = (0..rows as u32 + 8)
+        // The ticks a burst reaches: its rows, the lost ones, and a start
+        // held up to a period.
+        let ticks: Vec<Vec<u8>> = (0..rows as u32 + 4 + PHASES as u32)
             .map(|n| tel_row(IDENT_RAIL, &tel_sample(n), n))
             .collect();
         for f in &frames {
@@ -648,6 +649,48 @@ fn tel_lane_never_steps_on_a_stage_tick() {
     }
 }
 
+/// The phases the kernel holds the TX lane on while a burst streams, beside
+/// the SLOW stages' ticks: the two heaviest plain ticks.
+const LANE_HELD: [u8; 2] = [phase::OBSERVER, phase::TRAJECTORY];
+
+/// The kernel holds the TX lane on OBSERVER and TRAJECTORY: at every start
+/// offset, stepping at budget, those ticks carry their rows and never a
+/// lane step, and the lane still takes its steps on the other phases.
+#[test]
+fn tel_lane_never_steps_on_observer_or_trajectory() {
+    for c in [SIX, IDENT_RAIL, POS] {
+        for k in 0..STARTS {
+            let (_, _, st) = tel_burst_at(BaudRate::B3000000, c, Motion::Moving, k);
+            for p in LANE_HELD.map(usize::from) {
+                assert!(st.tel_ticks[p] > 0, "start {k}: no row on phase {p}");
+                assert_eq!(st.lane_steps[p], 0, "start {k} phase {p}: {st:?}");
+            }
+            assert!(st.lane_steps.iter().sum::<u64>() > 0, "start {k}: {st:?}");
+        }
+    }
+}
+
+/// A burst starts on CONTROL or SPEED alone, the two plain ticks with the
+/// room for the arm's pickup: over every start offset each burst's first
+/// row lands on one of them, both are reached, and no start is held
+/// longer than a period and a tick.
+#[test]
+fn a_burst_starts_only_on_control_or_speed() {
+    let mut starts = [0u64; PHASES];
+    for k in 0..STARTS {
+        let (_, _, st) = tel_burst_at(BaudRate::B3000000, SIX, Motion::Moving, k);
+        assert_eq!(st.starts.iter().sum::<u64>(), 1, "start {k}: {st:?}");
+        assert!(st.held_starts <= PHASES as u64 + 1, "start {k}: {st:?}");
+        for (n, s) in starts.iter_mut().zip(st.starts) {
+            *n += s;
+        }
+    }
+    let on = [phase::CONTROL, phase::SPEED].map(usize::from);
+    for (p, &n) in starts.iter().enumerate() {
+        assert_eq!(n > 0, on.contains(&p), "phase {p}: {starts:?}");
+    }
+}
+
 /// The tick-load close lands on phase PUBLISH alone, never on a SLOW
 /// stage's phase: at every start offset of a burst, stepping
 /// at budget.
@@ -680,15 +723,18 @@ fn exchange_at(sim: &mut Sim, at_us: u64, frame: &[u8]) -> u64 {
 }
 
 /// The kernel's inputs in their writable runs: the span less the reserved
-/// bytes behind the limits and the fault blocks.
-fn span_runs() -> [(u16, u16); 3] {
+/// byte behind the sensor screen, CONFIG's tail and the pad behind the
+/// motor block.
+fn span_runs() -> [(u16, u16); 4] {
     use osc_servo_core::kernel::{SPAN_END, SPAN_START};
     use osc_servo_core::regions::CALIB_BASE_ADDR;
-    use osc_servo_core::regions::config::addr::{fault_cfg, limits, thermal};
+    use osc_servo_core::regions::calib::addr::{motor, thermal as calib_thermal};
+    use osc_servo_core::regions::config::addr::{fault_cfg, fusion, thermal};
     [
-        (SPAN_START, limits::THERMAL_TAU_S + 2),
-        (thermal::CUTOFF_CC, fault_cfg::SENSOR_BAD_COUNT + 1),
-        (CALIB_BASE_ADDR, SPAN_END),
+        (SPAN_START, fault_cfg::SENSOR_BAD_COUNT + 1),
+        (thermal::CUTOFF_CC, fusion::POT_FAST_COUNTS_PER_A + 2),
+        (CALIB_BASE_ADDR, motor::G_WINDOW_Q016 + 2),
+        (calib_thermal::TH_RISE_Q016, SPAN_END),
     ]
 }
 
@@ -703,7 +749,7 @@ const DECIM_MED_TICKS: u64 = PHASES as u64;
 enum ConfigArm {
     /// Addressed: the lane lends at its ack's release.
     Acked,
-    /// Broadcast, as `osc` arms a step: no ack, the lane lends at the arm,
+    /// Broadcast, as `osc-ident` arms a step: no ack, the lane lends at the arm,
     /// with the take still pending.
     Silent,
 }
@@ -721,7 +767,11 @@ fn config_burst(how: ConfigArm, k: u64) -> (Vec<WireFrame>, u16, KernelStats) {
     let rows = TEL_FRAMES * STREAM_SAMPLES_MAX as u16;
     let lane = KernelLane::at_budget(KernelLevel::AboveBus, Motion::Moving);
     sim.set_kernel_lane(s, lane, start + 3 * rows as u64 * 50 + 10_000);
-    let mut t = exchange_at(&mut sim, start, &write_at(CHUNK0_ADDR, &SIX.to_le_bytes()));
+    let mut t = exchange_at(
+        &mut sim,
+        start,
+        &write_at(TEL_CHUNK0_ADDR, &SIX.to_le_bytes()),
+    );
     for (lo, hi) in span_runs() {
         let mut payload = lo.to_le_bytes().to_vec();
         payload.extend(sim.servo_table(s, |tb| {
@@ -772,7 +822,6 @@ fn config_apply_lands_within_its_bound_at_budget() {
 /// row charged where the feed copied one. Some offsets must hold, or the
 /// pin tests nothing.
 #[test]
-#[ignore = "OBSERVER is over at budget by budget::POT_TERM"]
 fn a_burst_never_streams_through_a_config_take() {
     let mut held = 0;
     for (how, k) in [ConfigArm::Acked, ConfigArm::Silent]

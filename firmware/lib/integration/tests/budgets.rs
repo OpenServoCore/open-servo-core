@@ -13,12 +13,12 @@ use osc_servo_core::BaudRate;
 use osc_servo_core::budget::probe::BusProbe;
 use osc_servo_core::budget::{
     self, ENTRY_EXIT, Events, Frame, HOLD_APPROACH_TICKS, KERNEL, KERNEL_MEAN, LAYOUT, PHASES,
-    Regime, TEL_ARM, TEL_BANK, TEL_FEED, TEL_HEAD, TEL_PATCH, TEL_POLL, TEL_ROW, TICK_PERIOD,
-    WINDOW_LOAD, WINDOW_LOAD_TEL, WINDOW_TICKS,
+    Regime, TEL_ARM, TEL_BANK, TEL_FEED, TEL_HEAD, TEL_PATCH, TEL_PICKUP, TEL_POLL, TEL_ROW,
+    TICK_PERIOD, WINDOW_LOAD, WINDOW_LOAD_TEL, WINDOW_TICKS,
 };
 use osc_servo_core::kernel::{self, DECIM_SLOW, TICK_HZ, phase};
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_POSITION;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::tick::DUTY_TICKS;
 use osc_servo_core::tel::Chunks;
 
@@ -66,7 +66,7 @@ fn burst_sim(lane: KernelLane, cost: HandlerCost) -> (usize, Sim, usize) {
     let s = sim.add_servo(ID);
     sim.set_handler_cost(s, cost);
     sim.set_kernel_lane(s, lane, START_US + 3 * BURST_ROWS as u64 * 50);
-    let a = CHUNK0_ADDR.to_le_bytes();
+    let a = TEL_CHUNK0_ADDR.to_le_bytes();
     let mut p = vec![a[0], a[1]];
     p.extend_from_slice(&SIX.to_le_bytes());
     sim.host_send_at(START_US, &instruction(ID, Opcode::Write, 0, &p));
@@ -152,8 +152,13 @@ fn the_des_charges_the_budget_table() {
     }
     let tel = KernelLane::at_budget(KernelLevel::AboveBus, Motion::Moving).tel;
     assert_eq!(
-        (tel.row, tel.bank, tel.head),
-        (TEL_ROW as u64, TEL_BANK as u64, TEL_HEAD as u64)
+        (tel.row, tel.bank, tel.head, tel.pickup),
+        (
+            TEL_ROW as u64,
+            TEL_BANK as u64,
+            TEL_HEAD as u64,
+            TEL_PICKUP as u64
+        )
     );
     assert_eq!(
         [tel.poll, tel.feed, tel.arm, tel.patch],

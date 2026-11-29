@@ -135,7 +135,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::osc::{build_ping, build_read, parse_exchange};
     use osc_protocol::crc::osc_crc;
-    use osc_servo_core::regions::control::addr::lifecycle::GOAL_POSITION;
 
     /// Emit one 8N1 character's real edges (transitions of
     /// start + LSB-first data + stop) at `start`.
@@ -331,8 +330,11 @@ pub(crate) mod tests {
         assert_eq!(stamps.len(), 1 + sent.len());
     }
 
+    /// `goal_position` in the 0.1 table, the one the capture was taken on.
+    const CAPTURED_GOAL_POSITION: u16 = 0x188;
+
     /// One real plain-flood cycle at 3M as the adapter captured it: eight
-    /// NOREPLY WRITEs to GOAL_POSITION, a READ of it, the servo's reply.
+    /// NOREPLY WRITEs to `goal_position`, a READ of it, the servo's reply.
     fn plain_flood_capture() -> Vec<WireEdge> {
         include_str!("../testdata/plain-flood-3m.edges")
             .split_whitespace()
@@ -354,7 +356,7 @@ pub(crate) mod tests {
     fn decodes_a_cycle_with_the_tick_wrap_before_any_edge() {
         let b = 6; // 3M
         let edges = plain_flood_capture();
-        let read = build_read(1, GOAL_POSITION, 4);
+        let read = build_read(1, CAPTURED_GOAL_POSITION, 4);
         let clean = parse_exchange(&stamps_from_capture(edges.clone(), b), &read, b).unwrap();
         assert_eq!(clean.status.payload, 240i32.to_le_bytes());
         for (j, pivot) in edges.iter().map(|e| e.tick).enumerate() {

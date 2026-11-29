@@ -36,7 +36,7 @@ pub const fn span_of(word: u16) -> Option<(u16, u16)> {
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct ProfileSlots {
-    pub words: [u16; PROFILE_SLOTS as usize * SPANS_PER_SLOT],
+    pub profile_words: [u16; PROFILE_SLOTS as usize * SPANS_PER_SLOT],
 }
 
 #[repr(C)]
@@ -57,7 +57,9 @@ impl ProfileRegs {
             return None;
         }
         let at = slot as usize * SPANS_PER_SLOT;
-        self.slots.words[at..at + SPANS_PER_SLOT].try_into().ok()
+        self.slots.profile_words[at..at + SPANS_PER_SLOT]
+            .try_into()
+            .ok()
     }
 }
 

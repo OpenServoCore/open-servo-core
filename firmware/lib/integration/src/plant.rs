@@ -12,7 +12,6 @@ use osc_servo_core::estimator::{pot_current, window};
 use osc_servo_core::kernel::DECIM_MED;
 use osc_servo_core::pos_lut::{self, POINTS};
 use osc_servo_core::regions::config::ms_ticks;
-use osc_servo_core::stamp;
 use osc_servo_core::{
     ControlIo, ControlTable, ImageState, Kernel, KernelTiming, Mode, Motor, MotorCmd,
     RegionStorage, SensorFrame, Sensors, Shared, StallResponse, TelStream,
@@ -68,14 +67,16 @@ pub const TIMING: KernelTiming = KernelTiming {
     bemf_min_ticks: 0,
     bridge_min_ticks: 27,
     i_settle_gain: window::SettleGain::UNITY,
+    // 800 vcounts under the rail
+    rail_floor_counts: 2200,
     brush_dev_max: bemf::brush_dev_max(
         DEV_V006_SENSE.shunt_r_mohm,
-        DEV_V006_SENSE.gain_milli,
+        DEV_V006_SENSE.shunt_gain_milli,
         DEV_V006_SENSE.vdd_mv,
     ),
     amps_per_count_q17: pot_current::amps_per_count_q17(
         DEV_V006_SENSE.shunt_r_mohm,
-        DEV_V006_SENSE.gain_milli,
+        DEV_V006_SENSE.shunt_gain_milli,
         DEV_V006_SENSE.vdd_mv,
     ),
 };
@@ -123,8 +124,8 @@ pub fn last_cmd(k: &Kernel<FakeIo>) -> MotorCmd {
 /// Hand-stable rig baseline: the gains the core kernel tests settle the
 /// plant with, the stored cold R and the motion model at the plant's own,
 /// position tracking screen out (the plant/gain pair is qualitative), zero
-/// open-loop duty braking. A fully loaded servo: both images loaded, Ke set, the set
-/// stamped, so the data state opens every mode.
+/// open-loop duty braking. A fully loaded servo: both images loaded, Ke and
+/// the limits set, so the belt opens every mode.
 pub fn seed(shared: &Shared) {
     shared.table.with_mut(|t| {
         let c = &mut t.config;
@@ -148,16 +149,15 @@ pub fn seed(shared: &Shared) {
         c.limits.drive_polarity = true;
         c.limits.stall_omega_max_cps = 500;
         c.limits.stall_time_ticks = ms_ticks(50);
-        c.limits.i_cont_counts = 300;
+        c.limits.yield_current_counts = 300;
         c.limits.stall_release_counts = 150;
-        c.limits.stall_tau_trip_counts = 1200;
+        c.limits.collision_trip_counts = 1200;
         // inside the 12-bit span above BIAS: the plant's samples clamp at 4095
         c.limits.oc_trip_counts = 1800;
         c.limits.oc_trip_ticks = 4;
         c.limits.openloop_zero_brake = true;
-        c.limits.thermal_tau_s = 4;
+        c.thermal.thermal_tau_s = 4;
         c.thermal.cutoff_cc = 10000;
-        c.thermal.v_undervolt_counts = 2200;
         // 1200 counts over 200 vcounts: 6 counts per vcount
         c.fault_cfg.rail_fold_q8 = 6 << 8;
         c.fusion.l1_q016 = 16384;
@@ -168,11 +168,11 @@ pub fn seed(shared: &Shared) {
         c.fault_cfg.sensor_delta_max = 256;
         c.fault_cfg.sensor_bad_count = 4;
         let cal = &mut t.calib;
-        cal.sense.i_window_min_ticks = 100;
-        cal.sense.v_window_min_ticks = 100;
-        cal.motor.ke_vpc_q = 256;
+        cal.timing.i_window_min_ticks = 100;
+        cal.timing.v_window_min_ticks = 100;
+        cal.motor.ke_vpc_q412 = 256;
         cal.motor.r_q12 = 8192;
-        cal.motor.recip_ke_q = 16 << 10;
+        cal.motor.recip_ke_q610 = 16 << 10;
         cal.motor.b_i_q313 = B_I_Q313;
         cal.motor.fric_fc_counts = FRIC_FC_COUNTS;
         cal.motor.fric_fv_q016 = FRIC_FV_Q016;
@@ -180,26 +180,15 @@ pub fn seed(shared: &Shared) {
         t.control.lifecycle.torque_enable = false;
         t.control.lifecycle.mode = Mode::Position;
     });
-    stamp(shared);
     shared.publish_data_state(ImageState::Loaded, ImageState::Loaded);
 }
 
-/// The host's stamp over the live set, as `osc ident` writes it last.
-pub fn stamp(shared: &Shared) {
-    shared
-        .table
-        .with_mut(|t| t.calib.stamp.plant_stamp = stamp::compute(t, None));
-}
-
-/// `points` in the array and LIVE, as a COMMIT lands them, restamped over
-/// the array so the data state stays open. After `seed`.
+/// `points` in the array and LIVE, as a COMMIT lands them. After `seed`.
 pub fn lut_live(shared: &Shared, points: &[i16; POINTS]) {
     shared.with_pos_lut_mut(|k| *k = *points);
-    shared.table.with_mut(|t| {
-        t.control.pos_lut.pos_lut_state = pos_lut::state::LIVE;
-        t.calib.stamp.plant_stamp = stamp::compute(t, points.first_chunk());
-    });
-    shared.data_state_checkpoint();
+    shared
+        .table
+        .with_mut(|t| t.control.pos_lut.pos_lut_state = pos_lut::state::LIVE);
 }
 
 /// Rail-tap counts that scale to exactly `vmotor` terminal counts.
@@ -256,7 +245,6 @@ impl Plant {
             vmotor_a_trough: va,
             vmotor_b: vb,
             vmotor_b_trough: vb,
-            vref_raw: 1489,
             vbus_raw: vbus_raw(VBUS),
             ntc_raw: 2048,
         }
@@ -297,8 +285,8 @@ pub const RL_FRIC_FV_Q016: u16 = 0;
 pub fn rl_motor(t: &mut ControlTable) {
     let m = &mut t.calib.motor;
     m.r_q12 = RL_R_Q12;
-    m.ke_vpc_q = RL_KE_VPC_Q12;
-    m.recip_ke_q = RL_RECIP_KE_Q10;
+    m.ke_vpc_q412 = RL_KE_VPC_Q12;
+    m.recip_ke_q610 = RL_RECIP_KE_Q10;
     m.b_i_q313 = RL_B_I_Q313;
     m.fric_fc_counts = RL_FRIC_FC_COUNTS;
     m.fric_fv_q016 = RL_FRIC_FV_Q016;
@@ -405,7 +393,6 @@ impl RlPlant {
             vmotor_a_trough: va,
             vmotor_b: vb,
             vmotor_b_trough: vb,
-            vref_raw: 1489,
             vbus_raw: vbus_raw(RL_VBUS),
             ntc_raw: 2048,
         }
@@ -506,8 +493,8 @@ mod tests {
         sh.table.with_mut(rl_motor);
         let m = sh.table.with(|t| t.calib.motor);
         let r = m.r_q12 as f64 / 4096.0;
-        let ke = m.ke_vpc_q as f64 / 4096.0;
-        let recip = m.recip_ke_q as f64 / 1024.0;
+        let ke = m.ke_vpc_q412 as f64 / 4096.0;
+        let recip = m.recip_ke_q610 as f64 / 1024.0;
         let fric =
             |omega: i32| m.fric_fc_counts as f64 + m.fric_fv_q016 as f64 * omega as f64 / 65536.0;
         for duty in [8192i16, 16384] {

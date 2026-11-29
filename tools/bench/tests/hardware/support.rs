@@ -33,10 +33,10 @@ use osc_servo_core::regions::config::addr::common::BAUD_RATE_IDX;
 use osc_servo_core::regions::control::addr::lifecycle::{
     GOAL_DUTY, GOAL_POSITION, MODE, TORQUE_ENABLE,
 };
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::tick::POS;
 
-const _: () = assert!(CHUNK0_ADDR + 4 * CHUNKS_MAX as u16 == TEL_COUNT);
+const _: () = assert!(TEL_CHUNK0_ADDR + 4 * CHUNKS_MAX as u16 == TEL_COUNT);
 
 /// The drive check's open-loop pulse: 12% duty for 200 ms from rest moves
 /// a healthy servo hundreds of counts, and pulsed toward mid travel it
@@ -131,7 +131,7 @@ impl Bench {
         assert!(
             moved > -DRIVE_CHECK_MIN_COUNTS,
             "drive reversed: duty {pulse} moved pos {from} -> {to}; motor leads swapped or \
-             drive_polarity wrong (osc cal relearns it)"
+             drive_polarity wrong (osc-ident run relearns it)"
         );
         assert!(
             moved >= DRIVE_CHECK_MIN_COUNTS,
@@ -186,7 +186,7 @@ impl Bench {
         regs.copy_from_slice(&chunks.to_le_bytes());
         count.copy_from_slice(&rows.to_le_bytes());
         let mut p = [0u8; 2 + 4 * CHUNKS_MAX + 2];
-        let n = build::write(&mut p, CHUNK0_ADDR, &arm).context("tel arm")?;
+        let n = build::write(&mut p, TEL_CHUNK0_ADDR, &arm).context("tel arm")?;
         let inst = Inst::instruction(Opcode::Write, 0);
         let c = self.wire.client();
         c.set_guard(window + DEFAULT_GUARD);

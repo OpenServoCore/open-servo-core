@@ -1,12 +1,14 @@
 //! What the rules read: measured quantities with their band and source,
 //! and the values a user enters.
 
+use osc_ident_inputs::profile::HeatModel;
 use serde::Deserialize;
 
 use crate::{Board, Nameplate, Policy};
 
 /// A value with its band, its unit and where it came from. A rule is
-/// evaluated again at each end of every banded input it reads.
+/// evaluated again at each end of every banded input it reads. `sd` is one
+/// sd over the `n` repeats it was taken over; `n` none is a nominal value.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Quantity {
     pub value: f64,
@@ -14,6 +16,10 @@ pub struct Quantity {
     pub lo: Option<f64>,
     #[serde(default)]
     pub hi: Option<f64>,
+    #[serde(default)]
+    pub sd: Option<f64>,
+    #[serde(default)]
+    pub n: Option<u32>,
     pub unit: String,
     pub source: Source,
 }
@@ -34,11 +40,14 @@ pub struct Reading<T> {
     pub source: Source,
 }
 
-/// The pot's two mechanical stops, raw counts.
+/// The table's pins, raw counts, and each stop's first contact by the
+/// motor's ripple in the table's counts.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Stops {
     pub raw_min: i64,
     pub raw_max: i64,
+    #[serde(default)]
+    pub contact_counts: Option<[f64; 2]>,
     pub source: Source,
 }
 
@@ -87,6 +96,8 @@ pub struct Measured {
     pub drive_polarity: Option<Reading<bool>>,
     pub stops: Option<Stops>,
     pub table: Option<Table>,
+    /// The output's travel contact to contact by the ripple, deg.
+    pub travel_deg: Option<Quantity>,
     /// The winding's resistance at `r_board_c`, the board NTC's reading.
     pub r_ohm: Option<Quantity>,
     pub r_board_c: Option<Quantity>,
@@ -105,6 +116,12 @@ pub struct Measured {
     /// The speed gain a closed-loop check settled on, at or under the
     /// starting gain the rules give (`rules::speed_loop::starting_kp`).
     pub speed_kp_verified: Option<f64>,
+    /// The largest |omega_hat| over the still holds of a closed-loop check,
+    /// count/s ([`crate::screens::still_speed_cps`]).
+    pub still_speed_cps: Option<Quantity>,
+    /// The worst level 4 successive RAIL-period pot steps all pass over the
+    /// run's driven rows, raw counts ([`crate::screens::step_run`]).
+    pub pot_step4_counts: Option<Quantity>,
 }
 
 /// The winding model, entered by the user: each node's time constant and
@@ -115,6 +132,34 @@ pub struct ThermalInputs {
     pub fast_gain_c_per_w: Option<Quantity>,
     pub slow_tau_s: Option<Quantity>,
     pub slow_gain_c_per_w: Option<Quantity>,
+}
+
+impl ThermalInputs {
+    /// The profile's heat model as the rules read it, each value named by
+    /// its key in the profile, read from `file` at `sha1`.
+    pub fn of_profile(h: &HeatModel, file: &str, sha1: &str) -> Self {
+        let q = |value: f64, unit: &str, key: &str| {
+            Some(Quantity {
+                value,
+                lo: None,
+                hi: None,
+                sd: None,
+                n: None,
+                unit: unit.into(),
+                source: Source {
+                    file: file.into(),
+                    key: key.into(),
+                    sha1: Some(sha1.into()),
+                },
+            })
+        };
+        ThermalInputs {
+            fast_tau_s: q(h.fast_tau_s, "s", "thermal.fast_tau_s"),
+            fast_gain_c_per_w: q(h.fast_gain_c_per_w, "C/W", "thermal.fast_gain_c_per_w"),
+            slow_tau_s: q(h.slow_tau_s, "s", "thermal.slow_tau_s"),
+            slow_gain_c_per_w: q(h.slow_gain_c_per_w, "C/W", "thermal.slow_gain_c_per_w"),
+        }
+    }
 }
 
 /// Tuning for the load at hand, never identified: each is 0, off, unless

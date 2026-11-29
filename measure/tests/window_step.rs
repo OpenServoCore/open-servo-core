@@ -8,8 +8,10 @@ mod common;
 use common::{path, sweep};
 use osc_measure::capture::meta::gunzip;
 use osc_measure::fit::window::{Method, Scales, Settle, on_rail_line};
+use osc_measure::ntc::{self, Parts};
 use osc_measure::steps::Verdict;
-use osc_measure::steps::window::{DIRECTIONS, SET, Shot, judge};
+use osc_measure::steps::rest::Sense;
+use osc_measure::steps::window::{self, SET, Shot, judge};
 use serde_json::Value;
 
 fn json(rel: &str) -> Value {
@@ -76,6 +78,29 @@ fn stage1(src: &Value, exp: &Value) -> Scales {
     }
 }
 
+/// The dev board's sense chain as its CALIB holds it.
+fn sense() -> Sense {
+    let ntc = Parts {
+        pullup_ohm: 10_000.0,
+        r25_ohm: 10_000.0,
+        beta: 3950.0,
+    };
+    Sense {
+        shunt_r_mohm: 60.0,
+        gain_milli: 14_884.0,
+        vdd_mv: 3300.0,
+        vmotor_div_top: 6400.0,
+        vmotor_div_bot: 1600.0,
+        vbus_div_top: 6400.0,
+        vbus_div_bot: 1600.0,
+        rail_drop_mv: 250.0,
+        bias_nom: 773.0,
+        tick_hz: 20_000.0,
+        words: ntc::design(&ntc, &ntc::STAGE_1).expect("designs"),
+        ntc,
+    }
+}
+
 fn close(what: &str, got: f64, want: f64, rel: f64) {
     assert!(
         (got - want).abs() <= rel * want.abs(),
@@ -116,34 +141,40 @@ fn the_steps_judge_returns_the_fixtures_g_from_the_recorded_onsets() {
     close("R", w.r_ohm, f(&e["r_ohm"]), 1e-12);
     for c in &j.checks {
         println!("  {}", c.said());
-        let warned = c.name == DIRECTIONS && c.verdict == Verdict::Warn;
-        assert!(c.verdict == Verdict::Pass || warned, "{}", c.said());
+        assert!(
+            matches!(c.verdict, Verdict::Pass | Verdict::NotJudged),
+            "{}",
+            c.said()
+        );
     }
 
-    // the step's own scales: the nominal sense block and the board's lags
-    let board: osc_measure::Board = common::load("boards/osc-dev-v006.json");
-    let (edges, read) = (
-        board.burst_edges.expect("edges"),
-        board.window_read.expect("window_read"),
-    );
-    let nominal = Scales {
-        counts_per_a: 14.884 * 0.060 / (3.3 / 4096.0),
-        terminal_counts_per_v: 4096.0 / 3.3 * 1600.0 / 8000.0,
-        terminal_offset_counts: 0.0,
-        lag_on_ticks: edges.tap_on_ticks,
-        lag_off_ticks: edges.off_ticks,
-        sample_ticks: read.sample_ticks,
-        r_brake_ohm: read.r_brake_ohm,
-        settle: Settle {
-            start_ticks: read.settle_start_ticks,
-            q15: read.settle_q15.clone(),
-        },
-        ..s.clone()
-    };
+    // the step's own scales: the nominal sense block, the board's terminal
+    // offset, lags and crest read as the servo publishes them; the
+    // fixture's differ in the sense scales and the lags on the captures'
+    // rail, which stage 1 measured, and in the two terms the words round
+    let board = common::board();
+    let nominal = window::scales(&sense(), &board, s.pwm_arr, s.v_window_min_ticks)
+        .expect("the board reads onsets");
     assert_eq!(
-        nominal.settle, s.settle,
-        "the board's settle gain is the fixture's"
+        Scales {
+            counts_per_a: s.counts_per_a,
+            terminal_counts_per_v: s.terminal_counts_per_v,
+            lag_on_ticks: s.lag_on_ticks,
+            lag_off_ticks: s.lag_off_ticks,
+            terminal_offset_counts: s.terminal_offset_counts,
+            r_brake_ohm: s.r_brake_ohm,
+            ..nominal.clone()
+        },
+        s,
+        "the step's other terms are the fixture's"
     );
+    assert!((nominal.terminal_offset_counts - s.terminal_offset_counts).abs() <= 1.0 / 32.0);
+    assert!((nominal.r_brake_ohm - s.r_brake_ohm).abs() <= 0.5e-3);
+    let mut w = common::board_record().registers;
+    w.window_scale_q15 = 0;
+    let bare = osc_measure::Board::decode(&w).expect("decodes");
+    let e = window::scales(&sense(), &bare, s.pwm_arr, s.v_window_min_ticks).expect_err("refused");
+    assert!(e.0.contains("window_scale_q15 reads 0"), "{}", e.0);
     let n = judge(&shots, &nominal, &Method::NOTEBOOK, 3725);
     let wn = n.window.as_ref().expect("fits");
     println!(
@@ -155,4 +186,38 @@ fn the_steps_judge_returns_the_fixtures_g_from_the_recorded_onsets() {
     for c in &n.checks {
         println!("  {}", c.said());
     }
+}
+
+/// The recorded onsets refit with the terminal offset and the brake loop
+/// as the servo publishes them: g and its share over the mean move under
+/// 1e-4 of the stage 1 floats' fit.
+#[test]
+fn the_window_onsets_refit_through_the_published_words() {
+    let src = json("testdata/window/sources.json");
+    let exp = json("testdata/window/expected.json");
+    let shots = shots(&src);
+    let s = stage1(&src, &exp);
+    let c = common::board().characterization.expect("stage 1");
+    let p = Scales {
+        terminal_offset_counts: c.terminal_offset_counts,
+        r_brake_ohm: c.window_read.r_brake_ohm,
+        ..s.clone()
+    };
+    let fit = |s: &Scales| {
+        let j = judge(&shots, s, &Method::NOTEBOOK, 3725);
+        let w = j.window.expect("fits");
+        (w.g_s, w.g_over_mean_s)
+    };
+    let (was, now) = (fit(&s), fit(&p));
+    println!(
+        "g {:.6} -> {:.6} mS ({:+.2e}), over the mean {:.6} -> {:.6} mS ({:+.2e})",
+        was.0 * 1e3,
+        now.0 * 1e3,
+        now.0 / was.0 - 1.0,
+        was.1 * 1e3,
+        now.1 * 1e3,
+        now.1 / was.1 - 1.0
+    );
+    assert!((now.0 / was.0 - 1.0).abs() < 1e-4, "g");
+    assert!((now.1 / was.1 - 1.0).abs() < 1e-4, "g over the mean");
 }

@@ -210,6 +210,7 @@ mod tests {
                 sink: &mut sink,
                 stop: &stop,
                 clock: &clock,
+                tell: &crate::steps::untold,
             };
             block_on(drive(
                 &mut rig,
@@ -234,7 +235,7 @@ mod tests {
         let mut data = Layout::Raw.chunks().to_le_bytes().to_vec();
         data.extend(rows.to_le_bytes());
         Sent::Write {
-            addr: addr(d, "chunk0_addr"),
+            addr: addr(d, "tel_chunk0_addr"),
             data,
             hold: true,
         }

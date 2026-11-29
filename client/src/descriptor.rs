@@ -21,21 +21,7 @@ pub struct Descriptor {
     pub firmware_major: u8,
     pub firmware_minor: u8,
     pub table_size: u16,
-    /// The plant stamp's recipe (`stamp` module); absent from a model that
-    /// keeps no identified set.
-    #[serde(default)]
-    pub stamp: Option<StampSpec>,
     pub fields: Vec<Field>,
-}
-
-/// What the firmware hashes into `plant_stamp`, exported so no host keeps
-/// a second copy of the covered list: the tag, the covered field names in
-/// table order, and the number of position table points hashed after them.
-#[derive(Debug, Clone, Deserialize)]
-pub struct StampSpec {
-    pub tag: String,
-    pub covered: Vec<String>,
-    pub pos_lut_points: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -170,8 +156,9 @@ impl Registry {
     }
 
     /// Pick the descriptor for a servo-reported (model, packed fw): same
-    /// major, largest known minor at or below the servo's. Patch is
-    /// irrelevant to the layout.
+    /// major, largest known minor at or below the servo's; while the major
+    /// is 0, the servo's exact minor only, since a 0.x table promises no
+    /// compatibility (protocol sec 5.4). Patch is irrelevant to the layout.
     pub fn select(&self, model: u16, fw: u16) -> Selection<'_> {
         let (major, minor, _) = unpack_version(fw);
         let mut known = self.descriptors.iter().filter(|d| d.model_number == model);
@@ -186,7 +173,7 @@ impl Registry {
                 newest = d;
             }
             if d.firmware_major == major
-                && d.firmware_minor <= minor
+                && (d.firmware_minor == minor || (major != 0 && d.firmware_minor < minor))
                 && best.is_none_or(|b| d.firmware_minor > b.firmware_minor)
             {
                 best = Some(d);
@@ -345,7 +332,7 @@ mod tests {
             {"name": "torque_enable", "addr": 384, "width": 1, "access": "rw", "kind": "bool"},
             {"name": "mode", "addr": 385, "width": 1, "access": "rw", "kind": "enum",
              "variants": [{"name": "OpenLoop", "value": 0}, {"name": "Position", "value": 3}]},
-            {"name": "words", "addr": 512, "width": 4, "access": "rw", "kind": "bytes"},
+            {"name": "profile_words", "addr": 512, "width": 4, "access": "rw", "kind": "bytes"},
             {"name": "pos", "addr": 600, "width": 2, "access": "ro", "kind": "uint"}
         ]
     }"#;
@@ -424,6 +411,31 @@ mod tests {
         ));
     }
 
+    /// While the major is 0 a minor is a whole layout: a 0.1 servo gets no
+    /// 0.2 descriptor and a 0.2 servo no 0.1 one.
+    #[test]
+    fn a_0_1_servo_gets_no_0_2_descriptor() {
+        let mut reg = Registry::new();
+        reg.push(at(257, 0, 2));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 1, 2)),
+            Selection::Incompatible { newest: (0, 2) }
+        ));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 3, 0)),
+            Selection::Incompatible { newest: (0, 2) }
+        ));
+        reg.push(at(257, 0, 1));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 2, 0)),
+            Selection::Exact(d) if version(d) == (0, 2)
+        ));
+        assert!(matches!(
+            reg.select(257, pack_version(0, 1, 2)),
+            Selection::Exact(d) if version(d) == (0, 1)
+        ));
+    }
+
     #[test]
     fn newer_minors_only_is_incompatible() {
         let mut reg = Registry::new();
@@ -474,7 +486,7 @@ mod tests {
     #[test]
     fn bytes_round_trips_exact_length() {
         let d = minimal();
-        let f = d.field("words").unwrap();
+        let f = d.field("profile_words").unwrap();
         let v = Value::Bytes(vec![0xaa, 0xbb, 0, 0]);
         assert_eq!(encode(f, &v).unwrap(), vec![0xaa, 0xbb, 0, 0]);
         assert_eq!(decode(f, &[0xaa, 0xbb, 0, 0]).unwrap(), v);

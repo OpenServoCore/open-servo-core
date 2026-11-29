@@ -4,7 +4,7 @@ use control_table::{RegisterFile, Snapshot};
 use heapless::Vec;
 use osc_protocol::FrameBytes;
 use osc_protocol::frame::uid_prefix_matches;
-use osc_protocol::table::STATUS_FLAG_CONFIG_DIRTY;
+use osc_protocol::table::{STATUS_FLAG_UNSAVED, STATUS_SAVE_CLEARS};
 use osc_protocol::wire::{Id, MAX_PAYLOAD, MgmtOp, ResultCode};
 
 use crate::kernel;
@@ -13,7 +13,7 @@ use crate::regions::burst::state as burst_state;
 use crate::regions::hooks::ControlTableHooks;
 use crate::regions::{
     CALIB_BASE_ADDR, CALIB_REGION_SIZE, CONFIG_BASE_ADDR, CONFIG_REGION_SIZE, PROFILE_BASE_ADDR,
-    PROFILE_REGION_SIZE,
+    PROFILE_REGION_SIZE, SAVED_END, SAVED_START,
 };
 use crate::tel::{Chunk, Chunks};
 use crate::traits::{Dispatch, Dispatched, GATHER_MAX, Reboot, Reply, Request, RequestCtx, Status};
@@ -194,21 +194,23 @@ impl Dispatch for Dispatcher<'_> {
 impl Dispatcher<'_> {
     /// The row a `tel_count` write arms with: none while a shunt burst is
     /// ARMED or CAPTURING, or its arm is committed and the kernel has not
-    /// judged it yet (IDLE with `arm` at 1: the kernel judges at its next
+    /// judged it yet (IDLE with `burst_arm` at 1: the kernel judges at its next
     /// tick, which can land before this arm's lend), so the arm parks and
     /// the write still acks. DONE holds nothing: the capture is over.
     fn tel_chunks(&self) -> Chunks {
-        self.shared.table.with(|t| match t.burst.window.state {
-            burst_state::ARMED | burst_state::CAPTURING => Chunks::NONE,
-            burst_state::IDLE if t.control.burst.arm == 1 => Chunks::NONE,
-            _ => {
-                let c = &t.control.tel;
-                Chunks::two(
-                    Chunk::new(c.chunk0_addr, c.chunk0_len),
-                    Chunk::new(c.chunk1_addr, c.chunk1_len),
-                )
-            }
-        })
+        self.shared
+            .table
+            .with(|t| match t.burst.window.burst_state {
+                burst_state::ARMED | burst_state::CAPTURING => Chunks::NONE,
+                burst_state::IDLE if t.control.burst.burst_arm == 1 => Chunks::NONE,
+                _ => {
+                    let c = &t.control.tel;
+                    Chunks::two(
+                        Chunk::new(c.tel_chunk0_addr, c.tel_chunk0_len),
+                        Chunk::new(c.tel_chunk1_addr, c.tel_chunk1_len),
+                    )
+                }
+            })
     }
 
     fn send<R: Reply>(reply: &mut R, status: Status<'_>) {
@@ -242,28 +244,28 @@ impl Dispatcher<'_> {
         );
     }
 
-    /// The post-commit bookkeeping every committed span gets: the dirty
+    /// The post-commit bookkeeping every committed span gets: the unsaved
     /// bit, a position table command, a stall permit grant, then the
-    /// data-state consequences of a covered or stamp write.
+    /// generation a posted COMMIT's verdict is judged under.
     fn after_commit(&self, addr: u16, len: u16) {
-        self.mark_dirty_if_persistent(addr, len);
+        self.mark_unsaved_if_persistent(addr, len);
         self.shared.pos_lut_after_commit(addr, len);
         self.shared.permit_after_commit(addr, len);
         self.shared.data_state_after_commit(addr, len);
     }
 
-    /// sec 9.4 modified-since-save: a committed span landing in CONFIG or
-    /// PROFILE sets the telemetry dirty bit (a successful SAVE clears it).
-    fn mark_dirty_if_persistent(&self, addr: u16, len: u16) {
-        const CONFIG_END: u16 = CONFIG_BASE_ADDR + CONFIG_REGION_SIZE;
-        const PROFILE_END: u16 = PROFILE_BASE_ADDR + PROFILE_REGION_SIZE;
+    /// sec 9.4 unsaved: a committed span landing in CONFIG, CALIB or
+    /// PROFILE sets the telemetry unsaved bit (a successful SAVE clears
+    /// it); a position table STORE or COMMIT marks it at its run
+    /// (`pos_lut_after_commit`).
+    fn mark_unsaved_if_persistent(&self, addr: u16, len: u16) {
+        // CONFIG, CALIB and PROFILE are adjacent (`regions::SAVED_START`),
+        // so one range is their whole intersect test.
         let end = addr.saturating_add(len);
-        // CONFIG starts at 0, so "before its end" is its whole intersect test.
-        let hits = addr < CONFIG_END || (addr < PROFILE_END && end > PROFILE_BASE_ADDR);
-        if hits {
+        if addr < SAVED_END && end > SAVED_START {
             self.shared
                 .table
-                .with_mut(|t| t.telemetry.common.status_flags |= STATUS_FLAG_CONFIG_DIRTY);
+                .with_mut(|t| t.telemetry.common.status_flags |= STATUS_FLAG_UNSAVED);
         }
     }
 
@@ -289,7 +291,7 @@ impl Dispatcher<'_> {
         // front, 4-aligned: the TX engine copies them with one word load.
         let data = RegisterFile::read(
             &self.shared.table,
-            crate::regions::config::addr::common::MODEL_NUMBER,
+            crate::regions::identity::addr::common::MODEL_NUMBER,
             4,
         )
         .unwrap_or(&[]);
@@ -540,7 +542,7 @@ impl Dispatcher<'_> {
         }
         self.shared.table.with_mut(|t| {
             t.config.common.id = new_id;
-            t.telemetry.common.status_flags |= STATUS_FLAG_CONFIG_DIRTY;
+            t.telemetry.common.status_flags |= STATUS_FLAG_UNSAVED;
         });
         reply.set_id(new_id);
         Self::ack(alert, ctx, Ok(()), reply);
@@ -571,10 +573,9 @@ impl Dispatcher<'_> {
     /// the ack leaves AFTER the store returns: ack == durable, and a failed
     /// program surfaces as `hardware` instead of a lie. A posted data job
     /// runs here first (a COMMIT the main loop has not judged yet must not
-    /// persist as the identity), the position table settles to what the kernel
-    /// applies and a data-state checkpoint precedes the program (a stale
-    /// stamp still persists: the reboot recomputes it anyway); success
-    /// retires the fresh-servo reasons (`data_state::SAVE_CLEARS`).
+    /// persist as the identity) and the position table settles to what the
+    /// kernel applies; success clears the unsaved bit and both store bits
+    /// (`STATUS_SAVE_CLEARS`).
     fn save<R: Reply>(&mut self, alert: bool, ctx: &RequestCtx, reply: &mut R) {
         if self
             .shared
@@ -585,14 +586,12 @@ impl Dispatcher<'_> {
         }
         self.shared.data_job_service();
         self.shared.pos_lut_settle();
-        self.shared.data_state_checkpoint();
         let saved = self.persist_table();
         let code = match saved {
             Ok(()) => {
                 self.shared
                     .table
-                    .with_mut(|t| t.telemetry.common.status_flags &= !STATUS_FLAG_CONFIG_DIRTY);
-                self.shared.data_state_saved();
+                    .with_mut(|t| t.telemetry.common.status_flags &= !STATUS_SAVE_CLEARS);
                 ResultCode::Ok
             }
             Err(StoreError) => ResultCode::Hardware,

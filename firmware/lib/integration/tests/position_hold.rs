@@ -338,7 +338,7 @@ fn hold_never_trips_the_stall_detector() {
     let g = goals(7, 1);
     let mut s = Session::new(7, g[0], table(), |t| {
         t.config.limits.stall_response = StallResponse::Fault;
-        t.config.limits.stall_tau_trip_counts = 335;
+        t.config.limits.collision_trip_counts = 335;
     });
     let goal = g[1];
     s.hold(goal, HOLD_TICKS, false);
@@ -346,7 +346,7 @@ fn hold_never_trips_the_stall_detector() {
         s.tick();
         let (flags, faults) = s.sh.table.with(|t| {
             (
-                t.telemetry.limits.limit_flags,
+                t.telemetry.state.limit_flags,
                 t.telemetry.common.fault_flags,
             )
         });

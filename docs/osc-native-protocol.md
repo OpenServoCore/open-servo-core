@@ -252,10 +252,15 @@ error character [F4].
 
 The contract, binding on every implementation of this protocol:
 
-- **Positions come from ring data only** (§4.1). A break event MUST NOT
-  be assigned a position; no frame may be dropped, killed, or rejected
-  on wake evidence. Data is the only death authority: CRC verdicts,
-  geometry checks, and the starve horizon.
+- **Positions come from ring data** (§4.1), with one exception: a
+  break's position MAY be taken from a hardware latch at the detector's
+  fire (the ring position the detector's DMA stamps), never from a
+  wake's service time. Such a position may only END candidates - a frame
+  never straddles a break, so a candidate a later break lies inside is
+  junk - and never accepts one: the CRC remains the sole acceptance
+  authority. No frame may be dropped, killed, or rejected on wake
+  evidence. The death authorities are CRC verdicts, geometry checks, a
+  later break's latched position, and the starve horizon.
 - **Times come from data-cadence projections only** (`now + missing
   byte-times`). A wake's arrival time MUST NOT enter any timing grid.
   (The sec 9.3 CAL ruler times breaks too, by the detector's hardware
@@ -263,21 +268,23 @@ The contract, binding on every implementation of this protocol:
 - **Breaks are not countable events.** Service can lag the wire, and N
   breaks can coalesce into one service; all break handling MUST be
   idempotent, and freshness (did bytes ring since the last service?)
-  MUST be derived from the ring, never assumed.
+  MUST be derived from the ring, never assumed. Latched positions
+  coalesce too: only the newest is used, and it is enough.
 
-**The accepted limitation** (the price of break-framed delimiting):
-garble that forms a plausible frame header parks the resolver until data
-kills it — footprint-fill CRC (≤ 258 bytes) or the starve horizon (64
-byte-times of ring silence), whichever comes first, per plausible junk
-anchor. The length qualification shrinks that surface: only garble
-containing a dominant span past 9.5 bit-times (slower-baud traffic heard
-at a faster-configured servo) can wake the resolver into junk at all -
-noise and faster-baud garble ring silently and cost nothing until the
-next real break [F17]. **Host pacing rule:** after traffic a servo may
-have received as garble (wrong-baud probing, bus glitches), allow one
-starve horizon of bus silence before expecting crisp turnarounds; under
-continuous zero-gap retries, replies can lag by up to the parked span
-until a gap appears.
+Bytes before a break never delay the frame after it: whatever they
+spelt (noise, faster- or slower-baud garble, another protocol's traffic,
+a frame cut mid-send), the break's latched position ends every candidate
+that straddles it, so the next frame is answered as fast as on a quiet
+bus. **The accepted limitation** (the price of break-framed delimiting)
+is what no later break bounds: a plausible junk header with nothing but
+silence behind it, or garble inside a frame, parks the resolver until
+data kills it - footprint-fill CRC (≤ 258 bytes) or the starve horizon
+(64 byte-times of ring silence), whichever comes first - or until the
+next break arrives. The length qualification shrinks the wake surface:
+only garble containing a dominant span past 9.5 bit-times (slower-baud
+traffic heard at a faster-configured servo) can wake the resolver into
+junk at all - noise and faster-baud garble ring silently and cost
+nothing until the next real break [F17].
 
 ## 4. Servo RX/TX paths
 
@@ -376,7 +383,7 @@ independently snapshotted and CRC'd.
 
 | flag  | name           | meaning                                                                        |
 | ----- | -------------- | ------------------------------------------------------------------------------ |
-| bit 0 | HOLD / PROFILE | writes: staged, applied by COMMIT · reads: payload names a profile slot (§5.2) |
+| bit 0 | HOLD / PROFILE | writes: staged, applied by COMMIT · reads: payload names a profile slot (protocol sec 5.2) |
 | bit 1 | —              | reserved (0) — future extension                                                |
 | bit 2 | NOREPLY        | suppress the status frame                                                      |
 | bit 3 | PER_TARGET     | group op uses per-target addressing                                            |
@@ -433,7 +440,7 @@ both the copy-once TX path and the hardware CRC. The scattered-telemetry
 need they serve (position + velocity + current + temperature live in
 different table sections) is met span-granularly instead:
 
-- A **profile region** in the flat table (`0x280..0x2C0`): 4 slots × 8
+- A **profile region** in the flat table (`0x2C0..0x300`): 4 slots × 8
   packed span words, configured once with ordinary WRITEs — no new
   instruction, no hidden state. A span word is
   `u16 = [addr:10][count:6]` — raw byte addressing over the whole 1024 B
@@ -501,45 +508,51 @@ code shares the byte (bits [6:2], 32 values). Errors split by layer:
    alert-bit semantics as DXL, because they're right. Which alarms exist
    is per model; the osc-servo set is in sec 5.7.
 
-### 5.4 Common register block
+### 5.4 Common register blocks
 
 The table map is per-model ABI — a servo and a sensor node share the
 protocol, not the register map (the DXL shape, and the right one: the
 map is where models differ). What **is** protocol is a small register
 set every node carries at fixed addresses, so model-agnostic tooling —
 rescue and baud migration, CAL verification, health polls, discovery
-triage — works on any node without knowing its model. Two 32-byte
-blocks, one at each region front:
+triage — works on any node without knowing its model. Three blocks,
+each at the front of its region:
 
-**CONFIG-COMMON** `0x000..0x020` — SAVE-persisted (§9.4); identity RO,
-comms RW:
+**Identity** `0x000..0x010` — RO, never saved, at the same address on
+every firmware version:
 
-| addr  | name                   | width | access | notes                                  |
-| ----- | ---------------------- | ----- | ------ | -------------------------------------- |
-| 0x000 | `model_number`         | u16   | RO     | keys the per-model map                 |
-| 0x002 | `firmware_version`     | u16   | RO     | semver packed 5.5.6: `[major:5][minor:5][patch:6]` |
-| 0x004 | `capability_flags`     | u32   | RO     | bit 0: the two TEL row registers below; bit 1: the experiment image (sec 5.8) |
-| 0x008 | `hardware_revision`    | u8    | RO     |                                        |
-| 0x009 | -                      | 1 B   | rsvd   |                                        |
-| 0x00A | `tel_row_bytes_max`    | u8    | RO     | sec 5.6: the longest TEL row, bytes    |
-| 0x00B | `tel_chunks_max`       | u8    | RO     | sec 5.6: the chunks a TEL row copies at most |
-| 0x00C | -                      | 4 B   | rsvd   |                                        |
-| 0x010 | `id`                   | u8    | RW     | unicast address `0x01..=0xF9` (§3.1)   |
-| 0x011 | `baud_rate_idx`        | u8    | RW     | §2 rate index                          |
-| 0x012 | `response_deadline_us` | u16   | RW     | §7                                     |
-| 0x014 | —                      | 12 B  | rsvd   |                                        |
+| addr  | name                | width | access | notes                                  |
+| ----- | ------------------- | ----- | ------ | -------------------------------------- |
+| 0x000 | `model_number`      | u16   | RO     | keys the per-model map                 |
+| 0x002 | `firmware_version`  | u16   | RO     | semver packed 5.5.6: `[major:5][minor:5][patch:6]` |
+| 0x004 | `capability_flags`  | u32   | RO     | bit 0: the two TEL row registers below; bit 1: the experiment image (sec 5.8) |
+| 0x008 | `hardware_revision` | u8    | RO     |                                        |
+| 0x009 | -                   | 1 B   | rsvd   |                                        |
+| 0x00A | `tel_row_bytes_max` | u8    | RO     | sec 5.6: the longest TEL row, bytes    |
+| 0x00B | `tel_chunks_max`    | u8    | RO     | sec 5.6: the chunks a TEL row copies at most |
+| 0x00C | -                   | 4 B   | rsvd   |                                        |
 
-**TELEMETRY-COMMON** `0x200..0x220` — volatile:
+**TELEMETRY-COMMON** `0x010..0x030` — volatile:
 
 | addr  | name                 | width | access | notes                                       |
 | ----- | -------------------- | ----- | ------ | ------------------------------------------- |
-| 0x200 | `fault_flags`        | u8    | RO     | the §5.3 alarm register — ALERT's read target |
-| 0x201 | `status_flags`       | u8    | RO     | bit 0 = config-dirty (§9.4); bits 1–7 reserved |
-| 0x202 | `trim_steps`         | i8    | RO     | applied clock-trim total (§9.3)             |
-| 0x203 | —                    | 1 B   | rsvd   |                                             |
-| 0x204 | `crc_fail_count`     | u32   | RW     | §5.3 frame-level counters; hosts write 0 to clear |
-| 0x208 | `framing_drop_count` | u32   | RW     |                                             |
-| 0x20C | —                    | 20 B  | rsvd   |                                             |
+| 0x010 | `fault_flags`        | u8    | RO     | the sec 5.3 alarm register — ALERT's read target |
+| 0x011 | `status_flags`       | u8    | RO     | bit 0 `UNSAVED`, bit 1 `CONFIG_DEFAULTS`, bit 2 `CALIB_DEFAULTS` (sec 5.7, sec 9.4); bits 3-7 reserved |
+| 0x012 | `trim_steps`         | i8    | RO     | applied clock-trim total (sec 9.3)          |
+| 0x013 | -                    | 1 B   | rsvd   |                                             |
+| 0x014 | `crc_fail_count`     | u32   | RW     | sec 5.3 frame-level counters; hosts write 0 to clear |
+| 0x018 | `framing_drop_count` | u32   | RW     |                                             |
+| 0x01C | -                    | 20 B  | rsvd   |                                             |
+
+**CONFIG-COMMON** `0x150..0x160` — SAVE-persisted (sec 9.4), RW: how the
+servo talks:
+
+| addr  | name                   | width | access | notes                                  |
+| ----- | ---------------------- | ----- | ------ | -------------------------------------- |
+| 0x150 | `id`                   | u8    | RW     | unicast address `0x01..=0xF9` (sec 3.1) |
+| 0x151 | `baud_rate_idx`        | u8    | RW     | sec 2 rate index                       |
+| 0x152 | `response_deadline_us` | u16   | RW     | sec 7                                  |
+| 0x154 | -                      | 12 B  | rsvd   |                                        |
 
 - `model_number` is class-structured `[class:8][model:8]`: the high byte
   names a device class, the low byte a model within it. `0x0000` is
@@ -549,30 +562,42 @@ comms RW:
 - Reserved bytes read zero; writes touching them reject with `access`.
   Extension fills reserved slots, announced by `capability_flags` bits —
   a host that doesn't know a bit ignores the bytes it covers.
-- Everything else is model-specific space (`0x020..0x200`,
-  `0x220..0x280`, `0x2C0..0x400`), except the profile region's own pin
-  at `0x280..0x2C0` (§5.2).
+- Everything else is model-specific space (`0x030..0x150`,
+  `0x160..0x2C0`, `0x300..0x400`), except the profile region's own pin
+  at `0x2C0..0x300` (sec 5.2).
+- The identity block alone keeps its address across firmware versions,
+  so a host of any version names the firmware of any servo from it (PING
+  returns model and version too), and the firmware update (PING, MGMT
+  REBOOT, the bootloader, sec 9.6) carries no table address. On a servo
+  whose layout a host does not speak, it touches the identity block
+  only.
 - Deliberately absent: a torque switch (SAVE self-gates via `access`,
-  §9.4, and sensor nodes have no torque), the UID (MGMT ENUM is its only
-  reader, §9.2), boot mode (MGMT REBOOT's payload owns it), and every
-  motor semantic.
+  sec 9.4, and sensor nodes have no torque), the UID (MGMT ENUM is its
+  only reader, sec 9.2), boot mode (MGMT REBOOT's payload owns it), and
+  every motor semantic.
 
 **Versioning.** `firmware_version` is the firmware's semver applied to
 the control table: MAJOR bumps on a breaking table change (a field
 moved, removed, retyped, or its access changed), MINOR on an additive
 one (new fields only), PATCH when the table is untouched. Saved config
 is unaffected - the persisted image carries its own layout version
-(§9.4). While MAJOR is 0 the firmware is in active development and
-promises no compatibility: the table may change without a bump, and
-hosts track the latest code. The bump rule binds from 1.0.0.
+(sec 9.4). While MAJOR is 0 the firmware is in active development and
+promises no compatibility between minors: a MINOR is a whole layout,
+which may move any field, the TELEMETRY-COMMON and CONFIG-COMMON blocks
+included. The bump rule binds from 1.0.0.
 
 A descriptor - the exported device description at
 `descriptors/<model>/<major>.<minor>.json` - names one layout; PATCH
 never changes it. Host selection: read `model_number` and
-`firmware_version`, require the same MAJOR, take the largest known
-MINOR at or below the servo's (a same-major older descriptor is a valid
-subset). A different MAJOR, or no descriptor at all, means typed access
-to the common blocks above only, plus a warning.
+`firmware_version`, require the same MAJOR; while MAJOR is 0, take the
+servo's exact MINOR; from 1.0.0, take the largest known MINOR at or
+below the servo's (a same-major older descriptor is a valid subset). A
+host's protocol block constants name one layout too, and a host checks
+a servo's version (its identity, or one PING) before any other block
+call: a servo of another MAJOR, or of another MINOR while MAJOR is 0,
+gets the firmware update and no block access. No descriptor at all, on
+a servo of the host's layout, means typed access to the common blocks
+above only, plus a warning.
 
 ### 5.5 Units: device counts
 
@@ -638,13 +663,64 @@ the servo, exported to the host, never converted on the way.
 
 The angle map (`angle_min_cdeg` at `raw_min`, `angle_max_cdeg` at
 `raw_max`) may descend: degrees are counterclockwise-positive facing the
-horn (ROS REP 103), while counts follow the pot.
+horn (ROS REP 103), while counts follow the pot. 0 deg is the servo's
+center: identification writes the map so it crosses 0 at the center of
+travel, the midpoint of the two stops' first contacts in the table's
+counts, or at the application's offset from it, and a host commands 0 deg
+there. A host finds the center as the count where the map is 0,
+`raw_min + (0 - angle_min_cdeg) x (raw_max - raw_min) / (angle_max_cdeg -
+angle_min_cdeg)`; it must not take `angle_min_cdeg` as 0. The firmware
+reads neither.
 
 A conductance between the two sense chains is a ratio of their counts:
 `g_window_q016` (sec 5.8) is counts of shunt current per count of the
 terminal taps, Q0.16, so a host converts it with both chains' primitives,
 `g [S] = g_window_q016 / 65536 x (current counts per A)^-1 x (terminal
 counts per V)`. On the osc-dev-v006 1 mS is about 300.
+
+**Board facts.** CALIB also publishes, read-only, every board fact a host
+identification reads that no other register holds, so the host takes the
+board off the servo it measures and never from a file. Install stamps the
+block from the image's own board file after the calibration overlay, as
+it stamps the sense primitives, so a saved image never supplies a word,
+and the firmware reads none of them. The words are the board file's
+integers: the settle table is followed by zeros, and the NTC site is a
+code.
+
+| addr  | name                   | type      | unit                      | board.toml key                           |
+| ----- | ---------------------- | --------- | ------------------------- | ---------------------------------------- |
+| 0x1FF | `ntc_site`             | u8        | 1 air, 2 motor can        | `calibration.ntc.site`                   |
+| 0x226 | `bridge_min_ticks`     | u16       | TIM1 ticks                | `calibration.bridge_min_ticks`           |
+| 0x22C | `i_settle_start_ticks` | u16       | TIM1 ticks                | `calibration.i_settle_gain.start_ticks`  |
+| 0x22E | `i_settle_q15`         | [u16; 24] | Q15 gain per 8-tick band  | `calibration.i_settle_gain.q15`, then 0s |
+| 0x210 | `oc_trip_ma`           | u16       | mA                        | `protection.oc_trip_ma`                  |
+| 0x212 | `oc_trip_us`           | u16       | us                        | `protection.oc_trip_us`                  |
+| 0x20A | `rail_source_mohm`     | u16       | mΩ                        | `protection.rail_source_mohm`            |
+| 0x25E | `window_scale_q15`     | u16       | Q15 ratio                 | `characterization.window_scale_q15`      |
+| 0x260 | `terminal_offset_q4`   | i16       | ADC counts, Q4            | `characterization.terminal_offset_q4`    |
+| 0x262 | `brake_loop_mohm`      | u16       | mΩ                        | `characterization.brake_loop_mohm`       |
+| 0x264 | `crest_sample_ticks`   | u16       | TIM1 ticks                | `characterization.crest_sample_ticks`    |
+| 0x266 | `shunt_on_lag_q4`      | u16       | TIM1 ticks, Q4            | `characterization.shunt_on_lag_q4`       |
+| 0x268 | `tap_on_lag_q4`        | u16       | TIM1 ticks, Q4            | `characterization.tap_on_lag_q4`         |
+| 0x26A | `off_lag_q4`           | u16       | TIM1 ticks, Q4            | `characterization.off_lag_q4`            |
+| 0x26C | `shunt_settle_q4`      | u16       | TIM1 ticks, Q4            | `characterization.shunt_settle_q4`       |
+
+CALIB's reserved tail runs from 0x26E. TIM1 ticks are the PWM counter's,
+`pwm_period_ticks` to a period. `ntc_site` is never 0 on an image that
+carries the block, so a 0 there names an image older than it.
+`bridge_min_ticks` 0 means the bridge's shortest pulse was not measured.
+The settle table ends at its first 0 word; past it the gain is unity. The
+protection words are the defaults the board seeds CONFIG from, before any
+host write. The characterization words are the board design's stage 1
+results (the drive window's scale, the terminal taps' offset, the
+low-side brake loop, the shunt's crest sample and the slow-decay edge
+lags); `window_scale_q15` 0 means the board has none, and then every
+characterization word is 0. The block is read-only and the stamp writes
+it over whatever an image held, so a CALIB image whose block reads zero
+still loads with it (DES
+`a_calib_image_saved_before_the_board_facts_block_loads_with_them`), and
+`the_servo_publishes_every_board_fact_ident_reads` holds the words to
+the board file.
 
 ### 5.6 Telemetry stream (TEL bursts)
 
@@ -659,24 +735,31 @@ A row is a copy of the control table: up to two chunks of it, each a
 run of table bytes at its own layout, copied whole once per control
 tick. Five CONTROL registers arm a burst (osc-servo):
 
-| addr  | name          | width | access | notes                                              |
-| ----- | ------------- | ----- | ------ | -------------------------------------------------- |
-| 0x1E2 | `chunk0_addr` | u16   | RW     | table byte address, even, under 1024               |
-| 0x1E4 | `chunk0_len`  | u16   | RW     | bytes, even, at most 12                            |
-| 0x1E6 | `chunk1_addr` | u16   | RW     | as chunk 0                                         |
-| 0x1E8 | `chunk1_len`  | u16   | RW     | 0 = one chunk                                      |
-| 0x1EA | `tel_count`   | u16   | RW     | a committed nonzero write streams that many rows   |
+| addr  | name              | width | access | notes                                              |
+| ----- | ----------------- | ----- | ------ | -------------------------------------------------- |
+| 0x128 | `tel_chunk0_addr` | u16   | RW     | table byte address, even, under 1024               |
+| 0x12A | `tel_chunk0_len`  | u16   | RW     | bytes, even, at most 12                            |
+| 0x12C | `tel_chunk1_addr` | u16   | RW     | as chunk 0                                         |
+| 0x12E | `tel_chunk1_len`  | u16   | RW     | 0 = one chunk                                      |
+| 0x130 | `tel_count`       | u16   | RW     | a committed nonzero write streams that many rows   |
 
-The chunks sit right ahead of the count, so one 10 B WRITE at `0x1E2`
+The chunks sit right ahead of the count, so one 10 B WRITE at `0x128`
 sets the row and arms. The arm admits a row of at most
 `tel_row_bytes_max` bytes in all (12, sec 5.4), the first chunk
 nonempty and every chunk inside the table; a row that is not, or an arm
 at any rate but 3 M, disarms instead of streaming. The write itself acks
 (the ack precedes the commit that arms), so a host checks the row and the
 rate first. The arm composes with HOLD/COMMIT, so a goal write and the
-arm commit together: the capture starts at the commit and the step edge
-lands inside it, at the first medium tick after the commit (sec 5.7). A
-committed `tel_count` of 0 disarms.
+arm commit together, and the goal is taken at the first medium tick
+after the commit (sec 5.7). A burst's first row lands on one of the two
+control ticks of each medium period with room for the arm, up to 0.45 ms
+after the arm (after its ack, when one is sent), and a frame can leave
+up to 0.1 ms later than its rows alone would let it, when one of its
+steps meets a tick the servo keeps for its heaviest work. The goal can
+then be taken up to a medium period ahead of the first row; the shaft
+has not moved by then, so the step's motion lands inside the capture.
+Every row lands on its own tick; none is skipped. A committed
+`tel_count` of 0 disarms.
 
 A burst never shares a tick with the kernel taking a CONFIG or CALIB
 write (sec 5.7): its first row waits while a committed write is not yet
@@ -717,9 +800,9 @@ chunk's offset in the row plus its offset in the chunk
 encoding from the table.
 
 What a row means is when it was copied. osc-servo keeps a tick block
-in TELEMETRY (`0x224..0x258`). The ADC's DMA lands both scans of every
+in TELEMETRY (`0x04C..0x07C`). The ADC's DMA lands both scans of every
 PWM period at its front: the trough scan and the crest scan's taps and
-shunt in reserved bytes (`0x224..0x238`), the crest scan from `pos` to
+shunt in reserved bytes (`0x04C..0x05E`), the crest scan from `pos` to
 `ntc_raw` on its fields. The tick enters on the injected conversions
 that sample the drive's low-side tap and the shunt around the crest: it
 stamps `sample_tick`, copies that shunt to `current_raw` and the
@@ -739,26 +822,32 @@ side first, so no named field lies in its way.
 
 | addr  | name              | width | notes                                                       |
 | ----- | ----------------- | ----- | ----------------------------------------------------------- |
-| 0x238 | `pos`             | u16   | raw pot |
-| 0x23A | `vref_raw`        | u16   | the 1.2 V internal reference against VDD |
-| 0x23C | `vbus_raw`        | u16   | |
-| 0x23E | `ntc_raw`         | u16   | |
-| 0x240 | `current_raw`     | u16   | the shunt at the counter peak, 31 timer ticks past it; raw, the window term in it |
-| 0x242 | `vmotor_a`        | u16   | |
-| 0x244 | `vmotor_b`        | u16   | |
-| 0x246 | `duty_ticks`      | i16   | the PWM compare width the window measured was driven at, logical direction, negative in reverse; full scale is `pwm_period_ticks` (CALIB, RO) |
-| 0x248 | `current_trough`  | u16   | the shunt in the trough, 135 timer ticks past it |
-| 0x24A | `i_tick_counts`   | i16   | the winding's current: bias-subtracted window current times the board's settle gain for the drive width, less the window term `g_window_q016` names (sec 5.8); through windows the shunt cannot read, held in OpenLoop and the current reference in the closed loops; 0 from the first tick nothing drives |
-| 0x24C | `vdiff_counts`    | i16   | the window's `va - vb`, logical sign; held through windows the terminal taps cannot read |
-| 0x24E | `vmotor_a_trough` | u16   | |
-| 0x250 | `vmotor_b_trough` | u16   | |
-| 0x252 | `tick_flags`      | u16   | bit 0 the shunt read the window, bit 1 a fault is latched, bit 2 the terminal taps read the window |
-| 0x254 | `sample_tick`     | u32   | the tick's count |
+| 0x05E | `pos`             | u16   | raw pot |
+| 0x060 | `vbus_raw`        | u16   | |
+| 0x062 | `ntc_raw`         | u16   | |
+| 0x064 | `current_raw`     | u16   | the shunt at the counter peak, 31 timer ticks past it; raw, the window term in it |
+| 0x066 | `vmotor_a`        | u16   | |
+| 0x068 | `vmotor_b`        | u16   | |
+| 0x06A | `duty_ticks`      | i16   | the PWM compare width the window measured was driven at, logical direction, negative in reverse; full scale is `pwm_period_ticks` (CALIB, RO) |
+| 0x06C | `current_trough`  | u16   | the shunt in the trough, 135 timer ticks past it |
+| 0x06E | `i_tick_counts`   | i16   | the winding's current: bias-subtracted window current times the board's settle gain for the drive width, less the window term `g_window_q016` names (sec 5.8); through windows the shunt cannot read, held in OpenLoop and the current reference in the closed loops; 0 from the first tick nothing drives |
+| 0x070 | `vdiff_counts`    | i16   | the window's `va - vb`, logical sign; held through windows the terminal taps cannot read |
+| 0x072 | `vmotor_a_trough` | u16   | |
+| 0x074 | `vmotor_b_trough` | u16   | |
+| 0x076 | `tick_flags`      | u16   | bit 0 the shunt read the window, bit 1 a fault is latched, bit 2 the terminal taps read the window |
+| 0x078 | `sample_tick`     | u32   | the tick's count |
 
-Common rows fit 12 B in at most two chunks: the six raw fields (`0x238`
-2 B, `pos`, and `0x240` 10 B, current to trough), identification's four
-(`0x238` 2 B, `pos`, and `0x246` 8 B, duty to differential with the
-trough riding along), the R/L set (`0x23C` 12 B, rail to duty with the
+The chip's 1.2 V internal reference is not in the scan: behind another
+channel its reading follows that channel's code. `vref_raw` (u16, RO,
+`0x080` in TELEMETRY, beside the boot references) is its one reading,
+taken at boot alone on the converter with the driver parked: VDD = 1.2 V
+x 4096 / `vref_raw`, 0 = no reading. No tick writes it, so a host reads
+it once.
+
+Common rows fit 12 B in at most two chunks: the six raw fields (`0x05E`
+2 B, `pos`, and `0x064` 10 B, current to trough), identification's four
+(`0x05E` 2 B, `pos`, and `0x06A` 8 B, duty to differential with the
+trough riding along), the R/L set (`0x060` 12 B, rail to duty with the
 NTC riding along). Whether a row's
 current is a fresh window is a pure function of its duty:
 `duty_ticks != 0` and `|duty_ticks| >= i_window_min_ticks` (CALIB), the
@@ -770,14 +859,14 @@ that carries it). The linearized pot is not streamed: a host linearizes
 `loop-margin` feature (osc-servo-kernel sec 2.7), sums a triangle into
 the velocity loop's reference in Velocity mode while a burst streams
 under a loaded bus dead-man (sec 5.8), for a host that reads the speed
-and position loops' margins. Two CONTROL fields set it and one TELEMETRY-EXT field publishes
+and position loops' margins. Two CONTROL fields set it and one TELEMETRY field publishes
 the reference it lands on:
 
-| addr  | name                  | width | access | notes                                                                                 |
-| ----- | --------------------- | ----- | ------ | ------------------------------------------------------------------------------------- |
-| 0x1EC | `inject_accel_q88`    | u16   | RW     | the triangle's slope, Q8.8 c/s per medium period (the unit of `accel_limit_q88`), read at most 0x7FFF; 0 off |
-| 0x1EE | `inject_half_periods` | u16   | RW     | its half-period N in medium periods, read at most 512; 0 off                          |
-| 0x3D4 | `omega_ref_cps`       | i32   | RO     | the velocity loop's reference, raw csQ16 as `omega_hat_cps`; 0 on the production and experiment images |
+| addr  | name                        | width | access | notes                                                                                 |
+| ----- | --------------------------- | ----- | ------ | ------------------------------------------------------------------------------------- |
+| 0x13A | `bench_inject_accel_q88`    | u16   | RW     | the triangle's slope, Q8.8 c/s per medium period (the unit of `accel_limit_q88`), read at most 0x7FFF; 0 off |
+| 0x13C | `bench_inject_half_periods` | u16   | RW     | its half-period N in medium periods, read at most 512; 0 off                          |
+| 0x094 | `bench_omega_ref_q16`       | i32   | RO     | the velocity loop's reference, raw csQ16 as `omega_hat_q16`; 0 on the production and experiment images |
 
 The triangle's peak is slope x N / 2 and its frequency 1000 / N Hz, at
 most 1 kHz (Nyquist of the 2 kHz medium rate), at least 1.95 Hz. The sum
@@ -788,13 +877,13 @@ holds through the pause. The fields are volatile and the servo never
 clears them: a host zeroes both before it drives and when it is done. The
 production and experiment images accept both and ignore them.
 
-The margin row is 12 B in two chunks: `0x258` 8 B (`theta_hat_q16` and
-`omega_hat_cps`) and `0x3D4` 4 B (`omega_ref_cps`). All three are written
+The margin row is 12 B in two chunks: `0x034` 8 B (`theta_hat_q16` and
+`omega_hat_q16`) and `0x094` 4 B (`bench_omega_ref_q16`). All three are written
 at the same medium-period publish, so every row holds one period's
 triple, and one row a period at a fixed offset of the unwrapped `tick`
 is the period's sample. With U, W and TH the fundamentals at the
-triangle's frequency over whole cycles of `omega_ref_cps`,
-`omega_hat_cps` and `theta_hat_q16` (TH through the period difference,
+triangle's frequency over whole cycles of `bench_omega_ref_q16`,
+`omega_hat_q16` and `theta_hat_q16` (TH through the period difference,
 which removes the cruise's ramp), the speed loop's gain is W / (U - W)
 and the position loop's `kp` x TH / U, `kp` CONFIG `p_kp_q88` / 256.
 
@@ -833,58 +922,88 @@ drive mode, OpenLoop included, sec 5.8), soft-position clamps, the
 stall timer and fault latches run in firmware regardless of the bus -
 and the host's supervisory reads resume between bursts. The one thing a
 silent host cannot do is renew a stall permit: a burst that needs one
-has to end inside the lease (sec 5.8), and `osc` refuses a burst longer
-than 750 ms while it holds a permit.
+has to end inside the lease (sec 5.8), and `osc-ident` refuses a rung
+longer than 0.7 s while it holds a permit.
 
-### 5.7 Data state, plant stamp and position table (osc-servo)
+### 5.7 Stored state, refused modes and position table (osc-servo)
 
-Three osc-servo conventions that ride the same registers: a data state
-that says whether the persisted images and the identified set behind the
-closed loops are this servo's own, a plant stamp that makes the
-identified values and the position table one transaction, and the
-position table itself. They are model facts, not protocol, and live in
-model-specific space; the descriptor (sec 5.4) carries the field
-addresses and the stamp recipe, so a host needs no second copy of any
-of it.
+Three osc-servo conventions that ride the same registers: the stored
+state, which says whether the persisted images this servo booted on
+loaded and whether the table in RAM has changed since; the modes the
+servo refuses on the constants it holds; and the position table. They
+are model facts, not protocol; the store bits sit in the common
+`status_flags` byte (sec 5.4), the rest in model-specific space, and the
+descriptor (sec 5.4) carries the field addresses, so a host needs no
+second copy of any of it.
 
-**Data state.** `data_flags` (u8, RO, `0x223` in TELEMETRY-MODE) names
-every reason closed loop is refused, one bit per reason; 0 means the
-saved images loaded and the set they hold is stamped and identified.
+**Stored state.** `status_flags` (u8, RO, `0x011`, sec 5.4) carries one
+bit per persisted image beside the unsaved bit. Each is information for
+the host: no bit refuses a mode (below).
 
-| bit | reason           | set                                                                                   | cleared                          |
-| --- | ---------------- | ------------------------------------------------------------------------------------- | -------------------------------- |
-| 0   | `CONFIG_VIRGIN`  | boot: both CONFIG slots erased                                                        | a successful SAVE                |
-| 1   | `CONFIG_CORRUPT` | boot: CONFIG bytes present that parse under no version                                | FACTORY + reboot only            |
-| 2   | `CALIB_VIRGIN`   | boot: both CALIB slots erased                                                         | a successful SAVE                |
-| 3   | `CALIB_CORRUPT`  | boot: CALIB bytes present that parse under no version                                 | a successful SAVE                |
-| 4   | `STAMP_MISMATCH` | a checkpoint recompute differs from `plant_stamp`, or a covered field was written since | a matching checkpoint            |
-| 5   | `PLANT_UNSET`    | a checkpoint sees `recip_ke_q == 0` or `ke_vpc_q == 0`                                | a checkpoint with both nonzero   |
-| 6   | `CONFIG_STALE`   | boot: a CRC-valid CONFIG image of another layout version                              | a successful SAVE                |
-| 7   | `CALIB_STALE`    | boot: a CRC-valid CALIB image of another layout version                               | a successful SAVE                |
+| bit | name              | set                                                                                          | cleared           |
+| --- | ----------------- | -------------------------------------------------------------------------------------------- | ----------------- |
+| 0   | `UNSAVED`         | a committed write to CONFIG, PROFILE or CALIB, or a position table STORE or COMMIT that ran   | a successful SAVE |
+| 1   | `CONFIG_DEFAULTS` | boot: the CONFIG image did not load, and the board's defaults run                             | a successful SAVE |
+| 2   | `CALIB_DEFAULTS`  | boot: the CALIB image did not load, and the class defaults and the identity position table run | a successful SAVE |
 
-Boot classifies each image from its two slots: *loaded* when one parses,
-*virgin* when every byte of both is erased, *stale* when a slot holds a
-CRC-valid image of another layout version (a real save this firmware
-cannot read: board defaults stand, nothing migrates), *corrupt*
-otherwise. Stale beats corrupt when one slot is stale and the other is
-rotten. `CONFIG_CORRUPT` is the one reason SAVE never retires: the
-running limits and polarity are board defaults standing in for a lost
-tuned config, and a blind SAVE must not bless them as this servo's own.
+Boot judges each image from its two slots: *loaded* when one parses,
+*defaults* otherwise. Blank, unreadable and another layout's images are
+one case (a CRC-valid image of another layout version is a real save
+this firmware cannot read: nothing migrates). The defaults already
+seeded stand, and the user's action is the same: run an identification,
+then save. A successful SAVE clears all three bits: the persisted
+images are then the table in RAM, and a reboot boots them loaded (DES
+`save_clears_unsaved_and_both_store_bits`,
+`an_older_layout_image_boots_on_defaults_like_a_blank_one`).
 
-The verdict is a gate on use, never an alarm on state. At the
-`torque_enable` 0 to 1 edge, and at a mode change while torque is on,
-the kernel reads `data_flags`: `CONFIG_CORRUPT` refuses every mode; any
-other reason refuses Velocity and Position and leaves OpenLoop and
-Current open (they consume neither Ke nor the loop gains above the
-current loop, and calibration and identification drive only those); 0
-opens all. A refusal latches the `data` fault (below) and the servo
-stays disabled for that run. A reason that appears mid-run - a live
-edit of a covered field - waits for the next entry; the one thing that
-stops a running loop is the physics belt. A CONFIG or CALIB write
+**Unsaved.** `UNSAVED` says the table in RAM differs from what a reboot
+would load: a committed write to CONFIG, CALIB or PROFILE, or a position
+table STORE or COMMIT that ran, since boot or the last successful SAVE.
+It is set whatever the value written, so a value written back reads
+unsaved too; only a successful SAVE clears it, and a boot reads saved.
+An identification written and never saved therefore reads unsaved, and
+a reboot loses it (DES
+`an_install_leaves_the_servo_unsaved_until_save`,
+`a_calib_write_or_a_table_commit_marks_unsaved`). It refuses nothing:
+SAVE is the user's choice. Which values differ from a set is the host's
+check against that set, field by field.
+
+**Refused modes.** `refused_modes` (u8, RO, `0x032` in TELEMETRY)
+holds the modes the physics belt (below) refuses now: bit `mode` set
+(OpenLoop 0, Current 1, Velocity 2, Position 3) refuses that mode. The
+kernel publishes it at every configuration take, so it reads within a
+medium period (0.5 ms) of the write that moved it, torque on or off,
+and a host sees a refusal before any enable (DES
+`the_refused_modes_read_before_any_enable`). A zero Ke sets bits 2 and
+3, an unset limit bits 1 to 3; bit 0 is never set. The experiment image
+(kernel sec 2.7) refuses nothing and reads 0. The board's STA lamp
+blinks at 1 Hz while Position is refused: the servo needs an
+identification.
+
+Only the physics belt refuses a mode, on the constants a loop would run
+on; the kernel never reads the store bits. A zero Ke (`recip_ke_q610 == 0` or
+`ke_vpc_q412 == 0`) refuses Velocity and Position: the back-EMF boxcar
+yields nothing on it and the current loop decouples nothing. A limit
+unset (below) refuses Current, Velocity and Position, which have nothing
+to clamp against. The belt refuses a zero meaning "not identified",
+never a nonzero value: a hand-tuned gain, observer gain or polarity runs
+as written, and the protections that act on measurements (the current
+limit, the overcurrent trip, the stall and position error timers, the
+thermal cutoff, the rail fold, the soft limits) bound what follows. At
+the `torque_enable` 0 to 1 edge, at a mode change while torque is on,
+and at every medium tick a loop runs, a refused mode latches the
+`config` fault (below) and the drive stays off for that run. On a factory-fresh
+servo, and behind any image that did not load, the board defaults' zeros
+(Ke, the cap, the ceiling) are what the belt refuses, so OpenLoop runs
+and the closed modes wait for an identification; once a usable set is
+written, volatile and unsaved, every mode runs (DES
+`only_the_validator_refuses_closed_loop_whatever_the_store_held`,
+`corrupt_config_boots_on_defaults_and_runs_openloop`,
+`a_hand_tuned_nonzero_set_runs_as_written`). A CONFIG or CALIB write
 reaches the kernel whole, at one tick near the end of a medium period,
 within a medium period (0.5 ms) of the commit, or a period later when
 that tick lands inside the next commit. If that write leaves
-`recip_ke_q == 0` or `ke_vpc_q == 0` under a running Velocity or
+`recip_ke_q610 == 0` or `ke_vpc_q412 == 0` under a running Velocity or
 Position loop, or a limit unset (below) under any running closed loop,
 the same fault latches at the next medium tick and the drive stops.
 Until then the loop keeps running on the Ke and the limits it had, so
@@ -900,8 +1019,8 @@ captures stay clean (DES `virgin_servo_drives_openloop_and_current_without_alert
 and the factory block holds 0 in both: no compiled value is right for a
 motor the board has never met. Neither has a meaningful 0 in a closed
 loop, so 0 fails safe. While either is 0 the physics belt refuses
-Current, Velocity and Position, whatever `data_flags` says: an enable
-or a mode change into one latches the `data` fault (code 7) and the
+Current, Velocity and Position, whatever the store bits say: an enable
+or a mode change into one latches the `config` fault (code 7) and the
 servo stays disabled, and a live write of 0 stops a running loop as a
 zero Ke does (above). `limit_flags` bit 5 `UNSET` (sec 5.8) names the
 state every medium tick, torque on or off, so a host sees it before any
@@ -910,7 +1029,7 @@ reads no ceiling, and with the cap unset its band is the board's
 overcurrent trip `oc_trip_counts` (sec 5.8). Calibration writes the cap
 first, the ceiling once the angle scale is known; with both set the bit
 clears within a medium period of the write and Current mode is admitted
-under the data reasons that leave it open (DES
+(DES
 `a_servo_with_its_cap_unset_refuses_closed_loop_and_runs_openloop`,
 `a_live_zero_cap_write_stops_a_running_closed_loop`,
 `live_zero_limit_write_stops_a_running_closed_loop`,
@@ -918,7 +1037,7 @@ under the data reasons that leave it open (DES
 `virgin_servo_admits_current_mode_once_both_limits_are_written`).
 
 The osc-servo alarm register (`fault_flags`, sec 5.4) and the latest
-newly-latched kind (`fault_code`, `0x221`):
+newly-latched kind (`fault_code`, `0x031`):
 
 | bit | code | fault            |
 | --- | ---- | ---------------- |
@@ -927,22 +1046,26 @@ newly-latched kind (`fault_code`, `0x221`):
 | 2   | 3    | `stall`          |
 | 3   | 4    | `position_error` |
 | 4   | 5    | `sensor`         |
-| 5   | 6    | `under_volt`     |
-| 6   | 7    | `data`           |
+| 6   | 7    | `config`         |
 | 7   | 9    | `deadman`        |
 
-Code 8 is unassigned. Any set bit forces the drive off; the
+Bit 5 and codes 6 and 8 are unassigned. No fault watches the supply: the
+rail fold (sec 5.8, `RAIL`) eases the current band to 0 as the rail
+nears the lowest rail the board can read, so the motor cannot sag the chip off
+its own supply, and a host that runs from a battery reads `vbus_counts`
+and decides itself when to stop driving (DES
+`a_rail_under_the_floor_folds_and_never_faults`). Any set bit forces the drive off; the
 `torque_enable` 0 to 1 edge is the only acknowledgement, and a
 still-present condition re-latches at once. `position_error` latches in
 Position when the profile's lead over the observer stays past
 `pos_error_counts` for `pos_error_time_ticks`. The timer does not count
 while the press fold is latched under `stall_response` Yield (`YIELD`,
 sec 5.8): the fold sags the shaft on purpose, so the servo holds at
-`i_cont_counts` instead of turning the drive off, and the timer starts
+`yield_current_counts` instead of turning the drive off, and the timer starts
 over, so once the fold releases the error gets the whole time at full
 torque (DES
 `a_yielded_hold_sags_past_the_error_with_torque_on_and_climbs_back`,
-`a_hold_capped_under_the_rating_latches_position_error`). Besides the raw pot screen,
+`a_hold_capped_under_the_yield_current_latches_position_error`). Besides the raw pot screen,
 `sensor` latches when the crest scan a tick waits for never lands, and
 the tick writes the drive off (osc-servo-kernel sec 2.3).
 The kernel reads `torque_enable`, `mode` and the goals once per medium
@@ -959,116 +1082,56 @@ unless a stall permit is live.
 
 **Drive polarity.** `drive_polarity` is a calibration fact: which way
 the motor turns the pot's counts under a positive drive. The firmware
-does not check it against the motor at run time. `osc cal` finds it from
-a pulse each way and leaves it in the set it stamps, and the field is
-under the plant stamp (below), so a write that changes it reads as
-`STAMP_MISMATCH` and the next enable of a closed loop is refused until a
-tool stamps the set again (DES
-`a_polarity_write_refuses_closed_loop_until_the_stamp`). After a motor
-is rewired or replaced, run the calibration again; a tool that already
-knows the wiring flips the field with torque off and stamps the set. A
-hand edit alone never closes a loop.
+does not check it against the motor at run time. `osc-ident` finds it
+from pulses each way and leaves it in the set it writes, and the next
+enable runs under the polarity written (DES
+`a_polarity_write_runs_closed_loop_as_written`). After a motor is
+rewired or replaced, run the calibration again; a tool that already
+knows the wiring flips the field with torque off.
 
-A stored polarity that is wrong under a matching stamp inverts every
-closed loop, and the soft-limit walls with it: the walls judge a current
+A polarity that is wrong, written by hand or saved, inverts every closed
+loop, and the soft-limit walls with it: the walls judge a current
 by its sign, so past a limit they close the side that would bring the
 shaft back. In Position and Velocity the loop drives the shaft away from
 its goal and through the soft limit toward the hard stop, at the current
 limit, until a timer acts. In Velocity it is the press's verdict on
 the stop, `stall_time_ticks` after the observer reads the shaft still
 (sec 5.8): `stall` under `stall_response` Fault, and the drive goes off;
-under Yield the fold to `i_cont_counts`, which the servo then holds
+under Yield the fold to `yield_current_counts`, which the servo then holds
 against the stop. In Position the position error timer runs too, from
 the error passing `pos_error_counts`, early in the run. When it ends
 before the press's verdict, as it does whenever `pos_error_time_ticks`
 is under the run plus `stall_time_ticks` on the stop, `position_error`
 latches on the stop or short of it and the drive goes off, under either
 response. Under Yield a fold that comes first stops the timer, and the
-servo holds against the stop at `i_cont_counts`, as in Velocity. DES
+servo holds against the stop at `yield_current_counts`, as in Velocity. DES
 `a_reversed_motor_runs_to_its_stop_and_a_timer_latches` has the travel,
 the times and the currents on the bench MG90's plant, `stall_response`
 Fault; `a_reversed_motor_under_yield_holds_its_stop_once_folded` has
 Yield at a 500 ms and a 2 s timer. In OpenLoop and Current the drive is the host's: the shaft runs
 to the stop the same way, and the press's rule applies there as at any
-stop. The host's direction nudge before it closes a loop (`osc cal`,
-`osc ident`, the bench harness) catches leads swapped at assembly.
-
-**Plant stamp.** `plant_stamp` (u16, RW, `0x0AE` in CALIB, persisted)
-is the host's CRC over the set it *intended* to write: the identified
-and calibrated fields plus the effective position table. Firmware
-recomputes it over what actually landed at every checkpoint and reports
-a difference as `STAMP_MISMATCH`, so a write that never landed, a torn
-save, a hand edit and a table rebuilt under old constants all read the
-same way.
-
-```
-stamp = max(1, CRC-16/ARC("osc-plant-1" ++ covered bytes ++ points))
-```
-
-The covered bytes are the 44 covered fields' own table bytes in table
-order (94 B): the position limits, the loop gains, the deadband, the
-speed ceiling and the acceleration limit, drive polarity, the stall speed gate,
-the observer gains and the position-error threshold in CONFIG; the pot
-stops, the motor constants, the friction model, the brush resistance and
-its full-weight speed, the window conductance (sec 5.8), the angle map, the
-winding estimate's rise constant, the board NTC's reference
-point, slope and curvature, and the gear class in CALIB. The points are the position table's
-256 host-written calibration points i16 LE (sec below) while
-`pos_lut_state` is LIVE, 256 zeros otherwise, so a table falling back to the identity changes the stamp by
-itself. Not covered: identity and comms, the user-owned safety limits
-(current, thermal, undervolt, `duty_max_q15`), the move speed
-`velocity_limit_cps` (a user setting, sec 5.8), the position reading's
-current terms (tuning parameters, sec 5.5), the raw sensor screen,
-the ADC wide-code map, and the RO board facts install re-seeds. `0` is
-reserved for *never stamped* and the recipe never produces it. The list
-is exported once, in the descriptor's `stamp` block (`tag`, `covered`,
-`pos_lut_points`); the CRC is the sec 3.2 checksum in software, ~600 B
-and ~0.6 ms on the servo, on torque-off paths only (the SPI engine belongs
-to the transport).
-
-Checkpoints, the only places the verdict recomputes: boot after both
-images load; a committed write to `plant_stamp` or to a covered field;
-a table COMMIT; SAVE. A committed span that intersects a covered field
-or the stamp marks `STAMP_MISMATCH` at once, whatever value it carried,
-so a host that dies halfway through a set leaves the mismatch behind
-(DES `partial_covered_write_blocks_next_enable`); its checkpoint
-clears the mark once the live set matches the stamp, so a hand edit
-put back reads clear again (DES
-`restoring_a_covered_edit_clears_the_mismatch`). Under torque the
-checkpoint waits: the write lands unverified and the recompute runs
-when torque goes off (DES
-`stamp_write_with_torque_on_verifies_at_torque_off`). SAVE checkpoints
-before it programs and still persists a mismatched set (the reboot
-recomputes anyway; flash is never refused).
-
-The recompute outlasts the reply deadline, so the write and the
-COMMIT checkpoints run in the servo's main loop after the reply: the
-commit marks `STAMP_MISMATCH` (the refused direction) and posts the
-job; the job clears the mark once the set verifies, ~0.6 ms later. A
-write that lands while the job runs discards that run and it runs again
-over the set as it is then, so the mark never clears against a set the
-stamp did not cover (DES
-`stamp_write_verifies_in_the_main_loop_after_the_reply`). SAVE runs a
-posted job itself before it checkpoints and programs.
+stop. The host's direction check before it closes a loop (`osc-ident`'s
+probe, the bench harness) catches leads swapped at assembly.
 
 The host sequence that closes an identification or a calibration: torque
-off; write the set, each write read-back verified; compute the stamp
-over the intended set, not over a read-back, and write `plant_stamp`;
-poll `data_flags` until `STAMP_MISMATCH` clears (20 ms is ample) - a
-`STAMP_MISMATCH` still standing means a write did not land; SAVE, since
-the virgin and stale reasons clear only on SAVE; only then verify closed
-loop. `osc ident` (write, rollback), `osc cal` and
-`osc recover --from` all commit this way, and `osc stamp [--save]`
-blesses a hand-tuned set explicitly. The drives that measure a set
-come before this sequence and write only the CONTROL fields a drive
-uses (sec 5.8, around a drive): `osc ident run` writes none of the
-set, write-back is its own command, and an `osc cal` that is refused
-or ends early writes none of it either, the drive polarity aside once
-both stops are read. Nothing restamps as a side effect:
-`osc set` of a covered field leaves the mismatch standing until the
-value is put back, and `osc lut write` never stamps, because a new
-table redefines the domain the constants were fitted in - the way out
-is `osc ident`.
+off; write the set, each write read back and compared; for a position
+table, STORE its pages and COMMIT, then poll `pos_lut_state` past
+LOADING; check the servo against the set (`osc-ident check`: no field
+differs); verify closed loop on the set as written, volatile; SAVE when
+the user chooses. The drives that measure a set come before this
+sequence and write only the CONTROL fields a drive uses (sec 5.8,
+around a drive). A host tells two servo states apart by a fingerprint
+over the raw CONFIG and CALIB bytes and the table (`osc-ident`'s servo
+hash), never by a register.
+
+Known limitation: no boot verdict says a SAVE tore. A power cut between
+the CONFIG and CALIB images of one SAVE (sec 9.4) boots the new CONFIG
+beside the old CALIB with no store bit set, and nothing refuses the mix.
+The host is the check: the SAVE never acked (ack == durable), so the
+host that sent it knows it did not finish, and its check against its
+set names the mixed fields (DES
+`torn_save_boots_the_new_config_beside_the_old_calib_unflagged`). A torn
+bit would need the two images saved and sequenced as one.
 
 **Position table.** The kernel corrects each raw pot sample through a
 per-unit position linearization table on a fixed grid over the 12-bit
@@ -1090,51 +1153,50 @@ value seeds and innovates the position observer; `theta_hat_q16` and everything 
 reads it (trajectory, position loop, soft limits and the stall speed
 gate) are in linearized counts. The raw sample stays
 raw for the published `pos` (which a TEL row carries) and the sensor-delta
-screen. The endstop brake and the soft limits trip at the same raw
-counts as before, because the table is the identity outside the stops
+screen. The endstop brake and soft limits set at the physical stops trip
+at the same raw counts as before, because the table is the identity
+outside the stops; soft limits inside the travel trip at table counts
 (DES `endstop_trips_at_the_same_raw_counts_under_a_live_lut`).
 
 The table lives in RAM behind a paged window in CONTROL:
 
 | addr  | name             | width | access | notes                                                                         |
 | ----- | ---------------- | ----- | ------ | ----------------------------------------------------------------------------- |
-| 0x19C | `pos_lut_page`   | u8    | RW     | 0..7, 32 calibration points per page                                          |
-| 0x19D | `pos_lut_cmd`    | u8    | RW     | 0 none, 1 STORE, 2 FETCH, 3 COMMIT; runs on commit, reads back 0              |
-| 0x19E | `pos_lut_points` | 64 B  | RW     | `[i16; 32]` LE, the window                                                    |
-| 0x1DE | `pos_lut_state`  | u8    | RO     | 0 IDENTITY, 1 LOADING, 2 LIVE, 3 REJECT_TORQUE, 4 REJECT_ENDS, 5 REJECT_SHAPE |
+| 0x0E4 | `pos_lut_page`   | u8    | RW     | 0..7, 32 calibration points per page                                          |
+| 0x0E5 | `pos_lut_cmd`    | u8    | RW     | 0 none, 1 STORE, 2 FETCH, 3 COMMIT; runs on commit, reads back 0              |
+| 0x0E6 | `pos_lut_points` | 64 B  | RW     | `[i16; 32]` LE, the window                                                    |
+| 0x126 | `pos_lut_state`  | u8    | RO     | 0 IDENTITY, 1 LOADING, 2 LIVE, 3 REJECT_TORQUE, 4 REJECT_ENDS, 5 REJECT_SHAPE |
 
-Page, command and points are contiguous, so one 66 B WRITE at `0x19C`
+Page, command and points are contiguous, so one 66 B WRITE at `0x0E4`
 carries a page; an out-of-range page or command is a `validation` nack,
 and only a committed span that covers `pos_lut_cmd` runs a command. STORE
 copies the window into its page of the array and leaves LOADING (the
 kernel applies the identity until a COMMIT); FETCH copies that page
 back into the window; COMMIT validates the whole array against
 `raw_min`/`raw_max` and lands LIVE, IDENTITY when the array corrects
-nothing (every calibration point zero), or a REJECT, then runs the stamp
-checkpoint. A table that corrects nothing is the identity at a COMMIT as
+nothing (every calibration point zero), or a REJECT. A STORE or COMMIT
+that runs sets `UNSAVED`. A table that corrects nothing is the identity at a COMMIT as
 at boot, so a host returns a LIVE servo to IDENTITY by STOREing zeros
 and COMMITting, and the state it then reads is the one the next boot
 reads (unit `zero_table_commit_lands_the_identity_a_boot_gives`). The
-reply leaves first: COMMIT reads back LOADING with
-`STAMP_MISMATCH` marked until the servo's main loop lands the verdict
-(~0.6 ms), so a host polls `pos_lut_state` past LOADING. A STORE behind
+reply leaves first: COMMIT reads back LOADING until the servo's main
+loop lands the verdict, so a host polls `pos_lut_state` past LOADING. A STORE behind
 an unjudged COMMIT cancels it (the array is loading again; only the next
 COMMIT judges it), and torque coming on before the verdict lands reads
-REJECT_TORQUE (DES
-`commit_lands_its_verdict_in_the_main_loop_after_the_reply`). STORE and
+REJECT_TORQUE, as a stop written before it lands is judged on the new
+value (DES `commit_lands_its_verdict_in_the_main_loop_after_the_reply`). STORE and
 COMMIT are torque-gated: from LIVE a refusal leaves LIVE standing (the
 state is what the kernel applies, and a refusal must not move it under
 a running loop); from any other state they read REJECT_TORQUE. FETCH is
-never gated. A rejected array stays in RAM to be fixed page by page,
-and a STORE out of LIVE marks `STAMP_MISMATCH` the way a covered write
-does. Firmware validation is physics sanity, never quality: every
+never gated. A rejected array stays in RAM to be fixed page by page.
+Firmware validation is physics sanity, never quality: every
 calibration point at or beyond a stop is zero (knot
 `k <= (raw_min + 15) >> 4` and `k >= raw_max >> 4`, so both stops map
 to themselves whether or not they sit on a calibration point; stops
 unset admit only the identity), and every interval's Q4 gain `16 + c[k+1] - c[k]` lies in
 `1..=255`, local gain in `[1/16, 16)`: strictly monotone, and the u16
 word cannot overflow. Ends are judged before shape. Grading a table is
-the host's job (`osc lut grade`).
+the host's job (`osc-ident table`).
 
 A host linearizes a streamed `pos` with the same table and
 interpolation (`osc-servo-core::pos_lut::interp_q4`). SAVE persists
@@ -1142,9 +1204,9 @@ the table beside the calibration in the CALIB image (sec 9.4); boot
 re-validates the loaded calibration points against the stops loaded
 with them and goes LIVE only when they validate and correct something,
 the rule a COMMIT lands by; otherwise the
-identity runs and the stamp reports the loss as `STAMP_MISMATCH` (DES
+identity runs, and the host's check against its set names the loss (DES
 `lut_survives_save_and_reboot_until_factory`,
-`corrupt_or_stale_calib_image_boots_identity_under_its_reason`).
+`an_unreadable_or_other_layout_calib_image_boots_identity_on_defaults`).
 
 **ADC wide codes.** The converter can stick at a code just under a
 multiple of 256 while its input rises through the codes it then skips,
@@ -1153,12 +1215,11 @@ map records them per board, since the converter is the chip's:
 
 | addr  | name              | width | access | notes                                                       |
 | ----- | ----------------- | ----- | ------ | ----------------------------------------------------------- |
-| 0x0D5 | `adc_wide_mid_q4` | 16 B  | RW     | `[u8; 16]` in CALIB; slot `k` is ADC code `(k << 8) \| 0xff` |
+| 0x1EF | `adc_wide_mid_q4` | 16 B  | RW     | `[u8; 16]` in CALIB; slot `k` is ADC code `(k << 8) \| 0xff` |
 
 A slot holds half the span the converter skips after its code, in Q4
 counts; `0` is no wide code there, and the all-zero default changes
-nothing. Calibration writes it; it is persisted with CALIB and not
-covered by the stamp.
+nothing. Calibration writes it; it is persisted with CALIB.
 
 The kernel applies the map to every channel it consumes, where the
 consumer reads the sample, so a stuck reading lands mid band. Its
@@ -1173,13 +1234,13 @@ derived fields carry the step and the raw fields beside them do not:
 | `t_ntc_cc`, `t_winding_cc` | `ntc_raw` | whole counts, the slot rounded half up |
 | the estimates on the pot | `pos` | Q4, below |
 
-`pos`, `vref_raw`, `vbus_raw`, `ntc_raw`, `current_raw`, `vmotor_a`,
+`pos`, `vbus_raw`, `ntc_raw`, `current_raw`, `vmotor_a`,
 `vmotor_b`, `current_trough`, `vmotor_a_trough` and `vmotor_b_trough`
 stay the converter's codes in the table, in TEL rows and in the shunt
 burst. A host converting a streamed raw field adds the slot itself,
 `(code << 4) + wide_q4(code, map)` in Q4 counts
-(`osc-servo-core::adc::wide_q4`). `vref_raw` has no consumer in the
-kernel, so its step is the host's alone.
+(`osc-servo-core::adc::wide_q4`). `vref_raw`, a boot mean of 16 codes,
+has no consumer in the kernel, so its step is the host's alone.
 
 On the pot the wide-code step is taken in raw counts
 ahead of the table: a live table is read at the corrected raw count, in
@@ -1217,14 +1278,44 @@ the command back, and the duty under which the shunt reads nothing.
 Like sec 5.7 these are model facts in model-specific space, and the
 descriptor carries the addresses.
 
-**STAT flash.** `stat_flash_ticks` (u16, RW, `0x194` in CONTROL) is the
+**STAT flash.** `bench_lamp_ticks` (u16, RW, `0x138` in CONTROL) is the
 bench clapper: a committed nonzero write lights the STAT lamp for that
 many control ticks (20 kHz, so 2000 is 100 ms and 65535 about 3.3 s), above
 the fault and setup lamp rules, after which the field reads 0 again. The
 host's own time of the write is the event a recording is lined up to; the
 lamp follows within one main-loop pass of the servo. Zero is a no-op.
 
-**Stall permit.** `stall_permit` (bool, RW, `0x181` in CONTROL) lets
+**Soft limits.** `pos_min_soft_counts` and `pos_max_soft_counts` (i32,
+RW, CONFIG, right behind `pos_min_phys_counts` / `pos_max_phys_counts`)
+are an application's travel: a servo built into a joint that moves less
+than the servo narrows its travel with them. Every reader of the travel
+holds to them: the goal clamp, the endstop wall, the Velocity wall ramp
+and the burst arm. By default they are off, and 0 / 0 means off: the
+physical stops `pos_min_phys_counts` / `pos_max_phys_counts` then stand
+in their place everywhere, the same wall at the hard stops, and the
+stall permit lifts it as it lifts a soft wall (unit
+`off_soft_limits_wall_at_the_physical_stops`,
+`off_soft_limits_clamp_goals_to_the_physical_stops`). Any other pair
+must lie inside the physical stops, min under max, within +/-8192;
+one side 0 with the other nonzero is such a pair, judged by those rules.
+Each side is judged against the other as stored, so a host writes both
+in one WRITE, which is the only way to reach 0 / 0 from limits that are
+on. A write to the physical stops reaches the kernel as a soft limit
+write does, so off limits follow the stops at once.
+
+**Goal range.** A `goal_position` write is judged against the physical
+stops as stored,
+`pos_min_phys_counts <= goal_position <= pos_max_phys_counts` with both
+ends included, in every mode: a goal past either stop is a `validation`
+nack (sec 5.3) and the write stores nothing, so the goal in force
+stands. The bound is that CONFIG pair, not the pot's `raw_min` /
+`raw_max` in CALIB. The soft limits refuse no goal, they clamp it: a
+goal inside the physical stops but past a soft limit is stored as
+written, and the trajectory runs to the soft wall and rests there
+(unit `i32_withins_match_their_pairs_across_every_bound`,
+`goal_q16_is_where_the_profile_lands`).
+
+**Stall permit.** `stall_permit` (bool, RW, `0x0D2` in CONTROL) lets
 the motor stall on purpose, which calibration needs to seat a hard
 stop and identification's stop routes, when asked for, need to measure
 the winding. It drops the detectors (the press timer and the collision
@@ -1237,11 +1328,11 @@ host's *request*; the *grant* is a lease the servo keeps:
   lease of about one second: 63 slow ticks of 16 ms, counted from the
   medium tick that sees the write, so 0.99 to 1.01 s. One span over
   `torque_enable` and `stall_permit` is judged as committed, so a
-  single WRITE of `[1, 1]` at `0x180` enables and grants; a HOLD write
-  grants at its COMMIT.
+  single WRITE of `[1, mode, 1]` at `0x0D0` (`mode` sits between them)
+  enables, sets the mode and grants; a HOLD write grants at its COMMIT.
 - Each rewrite of true under torque restarts the lease from the
   rewrite. A host holding the permit rewrites it well inside the second
-  (`osc` does it every 250 ms).
+  (`osc-ident`'s stop finder does it every 250 ms).
 - A write of false revokes within one medium tick (0.5 ms). Torque off
   revokes, and turning torque back on does not revive the lease: only a
   fresh write does.
@@ -1258,7 +1349,7 @@ between 1.5 and 1.6 s after the write (DES
 `dead_host_stall_trips_within_the_lease`). A TEL burst is a silent host
 too (sec 5.6).
 
-**Bus dead-man.** `bus_deadman_ticks` (u16, RW, `0x192` in CONTROL) is
+**Bus dead-man.** `bus_deadman_ticks` (u16, RW, `0x0E0` in CONTROL) is
 the host-loss guard, opt-in, in kernel ticks (20 kHz, so 20000 is one
 second and 65535 about 3.3 s), on the production and the experiment
 image alike (osc-servo-kernel sec 2.7). A nonzero value with
@@ -1273,10 +1364,10 @@ fresh enable starts it from the field. It counts once a medium period
 sooner than the field rounded up to a whole period after the last
 instruction, and at most one period later (osc-servo-kernel sec 2.7).
 0 is off and the boot value:
-CONTROL is RAM, so a reboot clears it. `osc` writes 20000 after
-every torque enable on the experiment image and rewrites it every
-250 ms while torque is on, so a host that dies mid-drive leaves a servo
-that coasts within a second on either image.
+CONTROL is RAM, so a reboot clears it. `osc-ident`'s drives run under
+50 ms when the host times the drive and 100 ms, five poll periods, when
+the host polls it, so a host that dies mid-drive leaves a servo that
+coasts within a tenth of a second.
 
 **The experiment image.** `capability_flags` bit 1 (sec 5.4) names a
 servo built with the `experiment` feature (osc-servo-kernel sec 2.7):
@@ -1290,10 +1381,10 @@ compiled out. A servo on it answers every register; the stripped ones
 
 **Speed ceiling and move speed.** Two CONFIG speeds bound the closed
 loops' motion, both u16 in counts per second of the linearized count.
-`speed_ceiling_cps` (RW, `0x044`, at most 32767, under the plant stamp,
-sec 5.7) is the hard speed limit calibration writes; 0 is unset and
+`speed_ceiling_cps` (RW, `0x196`, at most 32767) is the hard speed
+limit calibration writes; 0 is unset and
 refuses every closed mode (sec 5.7, limits unset). `velocity_limit_cps`
-(RW, `0x046`, not covered) is the move speed, the cruise of the Position
+(RW, `0x198`) is the move speed, the cruise of the Position
 profile: a user setting from 0 to the ceiling. A write of a move speed
 over the ceiling is refused, the table's convention for a field bounded
 by another (`goal_current` against the cap). The ceiling sits ahead of
@@ -1319,7 +1410,7 @@ margin (DES `velocity_mode_clamps_its_goal_at_the_ceiling`,
 `a_held_shaft_is_asked_over_the_move_speed_up_to_the_ceiling`).
 
 Current mode reads the ceiling as a fold of its current band: the side
-along the motion is at most `(speed_ceiling_cps - |omega_hat_cps|) x
+along the motion is at most `(speed_ceiling_cps - |omega_hat_q16|) x
 v_kp_q88 / 256` counts, the velocity loop's own gain on the speed short
 of the ceiling, and 0 at and over it; the other side keeps the band.
 Near the ceiling `goal_current` is cut back, the shaft settles a little
@@ -1332,8 +1423,7 @@ servo with no speed gain moves in no closed mode (DES
 `current_mode_folds_under_the_speed_ceiling`). OpenLoop reads neither
 field.
 
-**What governs.** `limit_flags` (u8, RO, `0x27C` in TELEMETRY; `0x27D`
-is reserved) names what shaped the command at the last medium tick,
+**What governs.** `limit_flags` (u8, RO, `0x033` in TELEMETRY) names what shaped the command at the last medium tick,
 one bit per reason; 0 means nothing held it back and no permit is
 live. It is published
 every medium tick (2 kHz), torque on or off.
@@ -1341,8 +1431,8 @@ every medium tick (2 kHz), torque on or off.
 | bit | name      | set while                                                                                                                                                            |
 | --- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0   | `CEILING` | the command sat at the current ceiling: in OpenLoop the duty ceiling held under the goal by the current, in the closed loops the current reference at `i_lim_counts` |
-| 1   | `YIELD`   | the press or collision verdict folded the limit to `i_cont_counts`                                                                                                   |
-| 2   | `ENDSTOP` | a soft limit closed a side of the band: at or past a wall, current toward it is forbidden                                                                            |
+| 1   | `YIELD`   | the press or collision verdict folded the limit to `yield_current_counts`                                                                                               |
+| 2   | `ENDSTOP` | a soft limit, or a physical stop while they are off, closed a side of the band: at or past a wall, current toward it is forbidden                                    |
 | 3   | `PERMIT`  | the stall permit lease is live                                                                                                                                       |
 | 4   | `SPEED`   | Current mode only: the speed fold sits under the composed limit, so near `speed_ceiling_cps` the side of the band along the motion folds toward 0                    |
 | 5   | `UNSET`   | `current_limit_counts` or `speed_ceiling_cps` is 0: every closed mode is refused (sec 5.7, limits unset)                                                             |
@@ -1350,15 +1440,15 @@ every medium tick (2 kHz), torque on or off.
 | 7   | `GOAL`    | `goal_current` binds before the press fold, under the cap                                                                                                                      |
 
 Bits 6 and 7 name the ceiling that binds before the press fold: neither
-set means the peak cap does, and a tie sets both. The press trigger is the held current over `i_cont_counts` on
+set means the peak cap does, and a tie sets both. The press trigger is the held current over `yield_current_counts` on
 a still shaft, not bit 0, so bit 0 alone on a still shaft under
-`i_cont_counts` is a hold the loop is content with. While bit 1 is
+`yield_current_counts` is a hold the loop is content with. While bit 1 is
 set in Position the position error timer does not count (sec 5.7): a
-load over `i_cont_counts` sags the shaft to where the fold meets it,
+load over `yield_current_counts` sags the shaft to where the fold meets it,
 past `pos_error_counts` if need be, with the drive on and the bit set,
 and the shaft climbs back when the load lightens. Under Fault the
 verdict latches `stall` instead (DES
-`a_hold_over_the_rating_latches_stall_under_fault`). The permit drops
+`a_hold_over_the_yield_current_latches_stall_under_fault`). The permit drops
 the fold and the endstop, so bit 3 never appears with bits 1 or 2, and
 it drops no ceiling, so it does appear with bits 6 and 7 (unit
 `limit_flags_name_the_governor`). Bit 4 is never set in Position,
@@ -1370,7 +1460,7 @@ torque off.
 The flags are a polled register; a TEL row may carry them, as any table
 field, at medium rate.
 
-**Window floor.** `window_floor_q15` (u16, RO, `0x27E` in TELEMETRY,
+**Window floor.** `window_floor_q15` (u16, RO, `0x082` in TELEMETRY,
 a Q15 duty magnitude) is the smallest duty whose drive window the shunt
 reads: CALIB `i_window_min_ticks` turned into a duty against the board's
 PWM period, 1734 (5.3%) for 64 ticks of 1200 on osc-dev-v006. It is
@@ -1381,11 +1471,10 @@ changes after boot (unit `floor_inputs_are_read_only`).
 0 means the servo publishes no floor: the kernel has not ticked yet, or
 the firmware does not carry the field. A host planning a drive against
 the current sensor reads the floor here rather than deriving it from a
-board constant, and `osc` refuses a servo that reports 0 (DES
-`window_floor_is_published_as_the_limiter_uses_it`).
+board constant (DES `window_floor_is_published_as_the_limiter_uses_it`).
 
 The terminal taps have a floor of their own: `window_v_floor_q15` (u16,
-RO, `0x3CC` in TELEMETRY-EXT, Q15) is CALIB `v_window_min_ticks` turned into
+RO, `0x084` in TELEMETRY, Q15) is CALIB `v_window_min_ticks` turned into
 a duty the same way, 2526 (7.7%) for 93 ticks on osc-dev-v006, where
 the low-side tap, sampled 21 ticks before the crest, has finished its
 rise, in either direction (the board README holds the instants and the
@@ -1397,7 +1486,7 @@ differential read there. Which
 floor a host plans against follows what its fit reads: a drive judged
 on current alone (the limiter's slew, an overcurrent abort, a current
 step) takes `window_floor_q15`; a drive whose fit takes the differential
-(`osc`'s resistance stop ladder) takes the higher of the two. Firmware
+takes the higher of the two. Firmware
 that predates the register reads 0 there, and a host then takes
 `window_floor_q15` for both (DES
 `window_v_floor_is_published_beside_the_current_floor`).
@@ -1449,7 +1538,7 @@ r(T) = r_q12 x (1 + ALPHA x (T - 2500)),   ALPHA = 2637 / 2^26 (0.393% per °C)
 A host converts a measurement with the board NTC's reading at the time
 by the same constant, `r_q12 = r_meas / (1 + ALPHA x (t_ntc_cc - 2500))`,
 so the reference temperature has no field of its own. `r_hat_q12` (u16,
-RO, `0x26A` in TELEMETRY, the units of `r_q12`) is the winding
+RO, `0x04A` in TELEMETRY, the units of `r_q12`) is the winding
 resistance the servo's control path uses: the law at the winding
 estimate's temperature, `t_ntc_cc` plus the estimate's rise over it
 (bounded at 150 °C, as the heat input's feedback is), saturating at
@@ -1464,13 +1553,13 @@ the kernel (control-theory "The Winding Estimate"; pins
 `r_hat_reads_the_25_c_resistance_at_the_estimates_temperature`,
 `r_hat_follows_copper_on_25_c_for_every_resistance_and_temperature`).
 
-**Brush resistance.** CALIB `r_brush_q12` (u16, RW, `0x08C`, the units
+**Brush resistance.** CALIB `r_brush_q12` (u16, RW, `0x1D0`, the units
 of `r_q12`) is the spinning brushes' resistance to a change in current
 beyond the winding's, as the back-EMF speed estimate reads it, and
-`brush_cps` (u16, RW, `0x08E`, counts per second of the linearized
-count, the unit of `omega_hat_cps`) is the speed it was identified at.
-Both sit behind `ke_vpc_q` in the motor block, both are under the plant
-stamp (sec 5.7), and both read 0 at the seed and after FACTORY. The
+`brush_cps` (u16, RW, `0x1D2`, counts per second of the linearized
+count, the unit of `omega_hat_q16`) is the speed it was identified at.
+Both sit behind `ke_vpc_q412` in the motor block, and both read 0 at the
+seed and after FACTORY. The
 estimate subtracts `r_brush_q12` times the current's swing about its
 slow average, the swing bounded at 40 mA, weighted by the speed: 0 at
 `brush_cps - 1024` and under, full from `brush_cps` up, linear between
@@ -1489,7 +1578,7 @@ runs at most half the stored `r_q12`, and a `brush_cps` under 1024 turns
 the term off. A size of 0, the seed, is the estimate without the term,
 bit for bit.
 
-**Window conductance.** CALIB `g_window_q016` (u16, RW, `0x090`, counts
+**Window conductance.** CALIB `g_window_q016` (u16, RW, `0x1D4`, counts
 of current per count of the terminal taps, Q0.16, sec 5.5) is the
 motor's loss conductance across its inductance, the iron's eddy loss.
 The shunt's drive-window sample reads it times the volts the window
@@ -1503,8 +1592,8 @@ back-EMF speed and TEL `i_tick_counts` read the winding's current, so
 every stored current limit means winding current. The overcurrent trip
 compares the current before the subtraction, the one the bridge and the
 shunt carry, and `current_raw` stays the raw sample. The field sits
-behind `brush_cps` in the motor block, is under the plant stamp (sec
-5.7), and reads 0 at the seed and after FACTORY: 0 is the reading
+behind `brush_cps` in the motor block and reads 0 at the seed and after
+FACTORY: 0 is the reading
 without the term, bit for bit. A host identifies it from the servo's
 own OpenLoop starts from rest, free horn, where the winding is empty and
 the first readings are the rise plus the term; nothing the servo stores
@@ -1515,23 +1604,23 @@ err low. A value past that bound is not refused at the write, as the
 table's write rules compare a field with a bound or one other field,
 never a product (unit `the_take_fences_the_conductance_by_the_winding`).
 
-**Shunt burst.** The high-rate shunt capture (`arm` at `0x198` in
-CONTROL, with `duty_q15` at `0x196` and `chans` at `0x19A`; read back
-from the BURST section) steps the bridge to `duty_q15` halfway through
+**Shunt burst.** The high-rate shunt capture (`burst_arm` at `0x134` in
+CONTROL, with `burst_duty_q15` at `0x132` and `burst_chans` at `0x136`; read back
+from the BURST section) steps the bridge to `burst_duty_q15` halfway through
 a window of about 1.04 ms in which the kernel does not tick: no
 limiter, stall timer or endstop acts on the step. The step drives for
 the half window, about 0.52 ms, and the first kernel tick after the
-window replaces it. `duty_q15` is logical, like an OpenLoop duty: under
+window replaces it. `burst_duty_q15` is logical, like an OpenLoop duty: under
 `drive_polarity` 0 the servo negates it at the bridge, so a step drives
 the same way as the hold before it, and it drives the A terminal high
 when its sign is positive under `drive_polarity` 1 or negative under 0
 (unit `burst_step_follows_the_drive_polarity`). What bounds a burst is
-its arm. `arm` 1 is refused
+its arm. `burst_arm` 1 is refused
 unless all of these hold at the kernel tick that sees it:
 
 - torque on, mode OpenLoop, no TEL burst armed or streaming
   (`tel_count` 0: the servo zeroes it when a burst ends, sec 5.6), no
-  fault latched, and `chans` setting only defined bits;
+  fault latched, and `burst_chans` setting only defined bits;
 - the applied volts are at most 3.2 V: `(|duty_q15| x vbus_counts) >>
   15` at most the board's cap in vcounts, 794 on osc-dev-v006. That
   is a step of at most 13284 (40.5%) on a 7.9 V rail (`vbus_counts`
@@ -1539,89 +1628,88 @@ unless all of these hold at the kernel tick that sees it:
 - at least 100 ms have passed since the previous accepted arm: 2000
   kernel ticks, and the kernel does not tick during a capture, so the
   gap in time is never shorter;
-- the raw `pos` lies strictly between `pos_min_soft_counts` and
-  `pos_max_soft_counts`, or the stall permit is granted (`limit_flags`
-  bit 3; the `stall_permit` request byte alone does not count).
+- the kernel's position (`theta_hat_q16 >> 16`, the value the walls
+  judge) lies strictly between `pos_min_soft_counts` and
+  `pos_max_soft_counts` (the physical stops while those are 0 / 0,
+  off), or the stall permit is granted (`limit_flags` bit 3; the
+  `stall_permit` request byte alone does not count). The experiment
+  image, with no table, judges the raw `pos`.
 
-A refused arm drives nothing and publishes BURST `state` (`0x2C1`) 4,
+A refused arm drives nothing and publishes `burst_state` (`0x301`) 4,
 `REJECTED` (0 idle, 1 armed, 2 capturing, 3 done); it stays there until
-the host writes `arm` 0, and it starts no spacing. The most a host can
+the host writes `burst_arm` 0, and it starts no spacing. The most a host can
 cause, dead or buggy, is one pulse of at most 3.2 V for about half a
 millisecond every 100 ms inside the soft limits (control-theory "Open
 Loop Under the Same Band"; unit `burst_over_the_volts_cap_is_rejected`,
 `burst_inside_the_spacing_is_rejected`,
 `burst_outside_the_soft_limits_needs_the_permit`,
+`burst_arms_only_where_the_walls_are_open`,
+`burst_with_the_soft_limits_off_arms_inside_the_physical_stops`,
 `burst_at_the_cap_still_arms`).
 
 The capture is 960 raw codes, one conversion every 1.083 us, frame
-after frame. `chans` bit 0 adds the A terminal tap, bit 1 the B tap and
+after frame. `burst_chans` bit 0 adds the A terminal tap, bit 1 the B tap and
 bit 2 the rail tap, in that order behind the shunt in slot 0; bit 3,
 `INTERLEAVE`, puts another shunt slot ahead of every extra after the
-first. Mask 3 is shunt, A, B: `frame_len` 3, the shunt every 3.25 us.
-Mask 11 is shunt, A, shunt, B: `frame_len` 4, the shunt every 2.17 us and
-each tap every 4.33 us. The BURST header echoes `chans_echo` and
-`frame_len` for the whole capture, and a host reads the layout from them;
-`step_index` counts raw codes, not frames (unit
+first. Mask 3 is shunt, A, B: `burst_frame_len` 3, the shunt every 3.25 us.
+Mask 11 is shunt, A, shunt, B: `burst_frame_len` 4, the shunt every 2.17 us and
+each tap every 4.33 us. The BURST header echoes `burst_chans_echo` and
+`burst_frame_len` for the whole capture, and a host reads the layout from them;
+`burst_step_index` counts raw codes, not frames (unit
 `burst_frame_follows_the_mask`).
 
-**Around a drive.** What `osc` does with these registers, the
-reference for any host that drives OpenLoop (control-theory "Open Loop
-Under the Same Band" has the planning behind it):
+**Around a drive.** What `osc-ident`'s drives (the `measure` crate) do
+with these registers, the reference for any host that drives OpenLoop
+(control-theory "Open Loop Under the Same Band" has the planning behind
+it):
 
-- Before any drive it reads what it plans against:
-  `current_limit_counts`, `i_cont_counts`,
-  `stall_tau_trip_counts`, the soft and physical position limits,
-  `raw_min` and `raw_max`, `r_q12`, the shunt and amplifier constants
-  that turn counts into amps, one telemetry read for `vbus_counts`
-  and `window_floor_q15`, and `window_v_floor_q15`. A current floor of
-  0 refuses every drive; a continuous current not under the limit, or
-  a collision trip over twice it (the boot value, off, excepted), is
-  warned about. Identification also refuses soft limits that span the
-  whole pot (a servo `osc cal` never ran on) and an abort threshold
-  more than a quarter over the limit.
-- A `current_limit_counts` of 0 is unset (sec 5.7): the servo's
-  OpenLoop band is then the overcurrent trip, not a limit fit for the
-  motor, so a host that drives a servo in that state plans against a
-  cap of its own, and writes the cap before it enables a closed mode.
-- Each drive watches while it waits: every pause is a TEL burst of
-  `pos`, then `duty_ticks` to `vdiff_counts` (sec 5.6), of whole 16-tick
-  windows, at most 250 ms long. The host folds each window into floor
-  means and the current's extremes, judges every row and window as the
-  burst lands, and reads TELEMETRY between bursts for what the stream
-  does not carry (`limit_flags`, the fault code, the estimates). `osc`
-  refuses a line under 3 M, which streams no TEL, before it drives.
-- Each drive writes its `mode`, then `torque_enable` 1, then, only
-  for a drive that stalls on purpose (cal's stop approach, the
-  resistance stop ladder, the held burst route, the current verify's
-  stop stalls), `stall_permit` 1. A held permit is rewritten every
-  250 ms, between commands and between watch bursts.
-- Every exit of a drive - done, aborted, interrupted or failed on the
-  wire - writes `goal_duty` 0, `torque_enable` 0 and, when it held one,
-  `stall_permit` 0, in that order, and a guard
-  around the drive writes them again with the other goals and
-  `tel_count` zeroed. A killed host skips that; the lease then runs out inside the
-  second and the servo's own protections carry the rest.
-- A shunt burst stages `duty_q15`, `chans` and `arm` 1 under HOLD and
-  fires one COMMIT, then polls BURST `state`: 3 `DONE` walks the
+- Every rung is priced before anything of it is written, for a free
+  shaft, a blocked one and, until the sign is proven, the wrong sign,
+  against the current (a press: the gear class's stop-hold ceiling, 300
+  mA plastic or unknown, 500 mA metal; a free drive: the nameplate's
+  stall current), the duty, the time (the burst counter, and at most
+  0.7 s while the permit is held), the travel and the temperature. A
+  rung that does not fit is refused in plain words.
+- Each drive runs under the bus dead-man: 50 ms for a drive the host
+  times, 100 ms for one it polls every 20 ms.
+- Only a drive that presses on purpose holds `stall_permit` 1: the
+  polarity step's unwedge press, the stop approach, a seated burst at or
+  past a soft limit (where the firmware arms a burst only under a
+  granted permit) and the table's stop rung. The stop finder, the one
+  drive that holds it past the lease, rewrites it every 250 ms.
+- Every exit of a step - done, refused, a bus error or the interrupt -
+  writes zero duty, `torque_enable` 0 and reads it back, `stall_permit`
+  0, `bus_deadman_ticks` 0 and `tel_count` 0, then puts back the
+  volatile fields the run changed, or reboots the servo onto its saved
+  state where one does not go back. With the bus gone the dead-man has
+  already dropped torque, so it is left armed until torque reads off.
+- A unicast READ or WRITE that draws no reply goes once more after its
+  timeout (sec 5.3: a frame the servo dropped draws none), and a second
+  silence in a row ends the step by the way out above, which counts the
+  resends. Every write a drive makes leaves the table as one receipt
+  does. MGMT, PING, the WRITE or COMMIT that carries a TEL burst, and a
+  write over `id` or `baud_rate_idx`, which the servo applies after its
+  reply, go once only.
+- A shunt burst arms, then polls `burst_state`: 3 `DONE` walks the eight
   pages, 4 `REJECTED` is a refused arm. `REJECTED` does not say which
-  rule refused it. `osc` plans every arm inside the rules above, so it
-  treats a rejection as a failure: it writes `arm` 0 to release the
-  section, and the run ends (unit `a_rejected_arm_reports_and_releases`).
+  rule refused it, so the host treats it as a failure, and a rejected or
+  wedged arm is released before the error goes up, so it never holds
+  the burst machine.
 
 ### 5.9 Health (osc-servo)
 
-Six u16 registers at the front of TELEMETRY-EXT (`0x3C0..0x400`, the
-model's overflow of TELEMETRY) say how the servo itself is keeping up.
+Six u16 registers in TELEMETRY (`0x086..0x092`, behind the boot
+references) say how the servo itself is keeping up.
 Every build carries them; the chip side writes them, not the kernel.
 
 | addr  | name                 | access | meaning                                                                                              |
 | ----- | -------------------- | ------ | ---------------------------------------------------------------------------------------------------- |
-| 0x3C0 | `tick_load_mean_q15` | RO     | mean share of the kernel period the tick interrupt took over the last 4000 ticks (0.2 s), Q15       |
-| 0x3C2 | `tick_over_count`    | RW     | kernel ticks whose interrupt took longer than one period; wraps                                     |
-| 0x3C4 | `tick_lost_count`    | RW     | kernel ticks that never ran: the previous tick was still running, or a flash SAVE stalled the core; wraps |
-| 0x3C6 | `tel_drop_count`     | RW     | TEL rows dropped because both stream buffers were waiting for the wire, each a jump in the next frame's `tick` (sec 5.6); wraps |
-| 0x3C8 | `write_late_count`   | RW     | kernel ticks whose motor write landed after the trough: the width loaded at the next crest and split that pulse between two commands, and the window it drove read no current; wraps |
-| 0x3CA | `stack_free_min`     | RO     | smallest free stack seen since boot, bytes                                                           |
+| 0x086 | `tick_load_mean_q15` | RO     | mean share of the kernel period the tick interrupt took over the last 4000 ticks (0.2 s), Q15       |
+| 0x088 | `tick_over_count`    | RW     | kernel ticks whose interrupt took longer than one period; wraps                                     |
+| 0x08A | `tick_lost_count`    | RW     | kernel ticks that never ran: the previous tick was still running, or a flash SAVE stalled the core; wraps |
+| 0x08C | `write_late_count`   | RW     | kernel ticks whose motor write landed after the trough: the width loaded at the next crest and split that pulse between two commands, and the window it drove read no current; wraps |
+| 0x08E | `tel_drop_count`     | RW     | TEL rows dropped because both stream buffers were waiting for the wire, each a jump in the next frame's `tick` (sec 5.6); wraps |
+| 0x090 | `stack_free_min`     | RO     | smallest free stack seen since boot, bytes                                                           |
 
 The RW registers follow the TELEMETRY-COMMON clear contract (sec 5.4):
 a host writes 0 and the servo counts on from there. The mean load
@@ -1736,10 +1824,6 @@ ALERT bit on that servo's status (§5.3).
   through, stretched by its kernel: osc-host allows 5 ms,
   `CHAIN_READY_LAG_US`, sized from the V006 budget table at its moving
   kernel load).
-- Fault pacing (§3.4): after traffic a servo may have received as garble
-  (wrong-baud probes, glitches), allow one starve horizon (64
-  byte-times) of bus silence before expecting crisp turnarounds — don't
-  hammer zero-gap retries into a parked resolver.
 
 ## 9. Management plane (MGMT sub-ops)
 
@@ -1926,36 +2010,42 @@ so that is what gets gated:
   rules still apply to every write; anything genuinely unsafe to change
   mid-motion is the control kernel's job to sequence, not the table's to
   forbid.
-- A config-dirty bit in telemetry reports modified-since-save
-  (`status_flags` bit 0, §5.4).
+- The `UNSAVED` bit in telemetry reports a persisted byte changed since
+  boot or the last SAVE (`status_flags` bit 0, sec 5.4, sec 5.7), and
+  bits 1 and 2 an image boot did not load.
 
 Two images, each with its own A/B slot pair and sequence number, one
 8-byte header each: magic, layout version, seq u16, body length u16,
 CRC-16/ARC u16 over the header and the body. The CONFIG image (magic
-`C`, version 6) is the CONFIG region ++ the PROFILE region, 200 B in one
-256 B page per slot. The CALIB image (magic `K`, version 6) is the
+`C`, version 13) is the CONFIG region ++ the PROFILE region, 184 B in one
+256 B page per slot; it holds no identity byte, since identity sits in
+its own region in front of TELEMETRY. The CALIB image (magic `K`,
+version 9) is the
 CALIB region ++ the position table's 256 host-written calibration
 points i16 LE (the fixed last one is not stored): 776 B, four pages per slot, one CRC, so the
 calibration and the table it validates save and load as one unit and a
 save cannot tear between them; tables to come join this image (a layout
 change bumps its version). A CRC-valid image of another version boots
-*stale*, never migrated (sec 5.7): a CALIB 5 image, whose blocks behind
-the motor block sit 4 B earlier, boots stale and the seeds stand (unit
-`calib_images_before_the_brush_term_are_stale`). On the osc-servo the two CALIB slots
+on defaults, never migrated (sec 5.7): a CALIB 5 image, whose blocks
+behind the motor block sit 4 B earlier, boots on defaults and the seeds
+stand (unit `calib_images_before_the_brush_term_boot_on_defaults`), as
+does a CALIB 7 image, whose gear class and ADC map sit 2 B later (unit
+`calib_images_of_the_stamp_layout_boot_on_defaults`), and the images of
+the 0.1 layout, CONFIG 12 and CALIB 8, whose blocks sit elsewhere (units
+`config_images_of_the_0_1_layout_boot_on_defaults`,
+`calib_images_of_the_0_1_layout_boot_on_defaults`). On the osc-servo the two CALIB slots
 sit at the front of the 4 KB CALIB flash region, 1 KB apart, with 2 KB
 spare behind them.
 
 What SAVE does, in order: settle the position table to what the kernel
 applies (a load in progress or a rejected array becomes the identity,
-so a reboot never applies a table the kernel did not); run the
-data-state checkpoint (a mismatched stamp still persists); program the
+so a reboot never applies a table the kernel did not); program the
 CONFIG image, then the CALIB image, each readback-verified, an image
 advancing its A/B state only on its own verify so a later failure
 leaves the earlier one durable and the `hardware` nack honest; on
-success clear the dirty bit and retire the virgin and stale reasons
-(sec 5.7). A power cut between the two images boots a new/old mix, and
-the boot checkpoint reports it as `STAMP_MISMATCH` when anything
-covered differed (DES `torn_save_boots_stamp_mismatch`,
+success clear `UNSAVED` and both store bits (sec 5.7). A power cut
+between the two images boots a new/old mix with no store bit set (sec 5.7, the torn-save limitation; DES
+`torn_save_boots_the_new_config_beside_the_old_calib_unflagged`,
 `torn_calib_save_boots_the_previous_calibration_with_its_tables`).
 
 Timing: SAVE erases and programs five pages (one CONFIG, four CALIB),
@@ -1984,10 +2074,9 @@ REBOOT names where the servo goes, with no default:
 reset. FACTORY takes no args and always comes back as the app. FACTORY erases every slot
 of both saved images (config and calib with its tables, sec 9.4), not
 just the live table, then stages the reboot: the erased store is the
-factory state, and the servo comes back *virgin* (sec 5.7) on board
-defaults, the position table at the identity. It shares SAVE's torque
-gate, and a failed wipe nacks `hardware` without rebooting. It is the only
-exit from `CONFIG_CORRUPT`.
+factory state, and the servo comes back on its defaults, both store
+bits set (sec 5.7), the position table at the identity. It shares SAVE's torque
+gate, and a failed wipe nacks `hardware` without rebooting.
 
 ### 9.6 Firmware update
 

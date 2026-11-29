@@ -160,7 +160,7 @@ pub fn on_adc_jeoc() {
         // clear races a store only when one is due.
         unsafe {
             let n = &raw mut (*SHARED.table.region_ptr())
-                .telemetry_ext
+                .telemetry
                 .health
                 .write_late_count;
             n.write_volatile(n.read_volatile().wrapping_add(1));

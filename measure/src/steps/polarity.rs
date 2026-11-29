@@ -371,6 +371,10 @@ impl Refusal {
     }
 }
 
+/// The pulse pairs a proven sign rests on: a decisive pair and its repeat
+/// at the same volts, agreeing.
+pub const PROVING_PAIRS: u64 = 2;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     /// The sign the pulses proved: whether the stored `drive_polarity` is
@@ -1069,7 +1073,8 @@ mod tests {
     /// Mid travel, at the low stop and at the high stop, the stored sign
     /// right and wrong, both wirings: the right sign every time. A start
     /// at a stop leaves +duty still when it drives toward the stop; when
-    /// +duty drives away, -duty brings the shaft back and both move.
+    /// +duty drives away, -duty brings the shaft back and both move. The
+    /// sign rests on [`PROVING_PAIRS`] pairs at the volts it is proven at.
     #[test]
     fn the_sign_is_found_from_either_stored_value_and_three_start_positions() {
         let mut still_seen = 0;
@@ -1096,6 +1101,16 @@ mod tests {
                         l.path()
                     );
                     assert!(l.pulses().iter().all(|p| !p.planned.unwedge));
+                    let Some(Outcome::Proven { volts, .. }) = l.outcome() else {
+                        unreachable!()
+                    };
+                    let pairs = l
+                        .pulses()
+                        .iter()
+                        .filter(|p| p.planned.volts == *volts)
+                        .count()
+                        / 2;
+                    assert_eq!(pairs as u64, PROVING_PAIRS, "{:?}", l.path());
                     if still.is_some() {
                         still_seen += 1;
                         assert!(
@@ -1700,7 +1715,7 @@ mod tests {
             Descriptor::parse(
                 &std::fs::read_to_string(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../descriptors/osc-servo/0.1.json"
+                    "/../descriptors/osc-servo/0.2.json"
                 ))
                 .expect("descriptor"),
             )
@@ -1717,9 +1732,8 @@ mod tests {
             (0..4096u32)
                 .map(|i| TelSample {
                     tick: TelemetryTick {
-                        _scan: [0; 10],
+                        _scan: [0; 9],
                         pos: 2041,
-                        vref_raw: 1490,
                         vbus_raw: 1241,
                         ntc_raw: 2010,
                         current_raw: 1206,
@@ -1772,11 +1786,8 @@ mod tests {
             let np: Nameplate =
                 serde_json::from_str(include_str!("../../testdata/mg90-d/nameplate.json"))
                     .expect("nameplate");
-            let board: Board = serde_json::from_str(include_str!("../../boards/osc-dev-v006.json"))
-                .expect("board");
-            let thermal: ThermalInputs =
-                serde_json::from_str(include_str!("../../testdata/mg90-d/thermal.json"))
-                    .expect("thermal");
+            let board: Board = steps::testkit::board();
+            let thermal: ThermalInputs = crate::steps::testkit::thermal();
             let mut f = Facts::new(&np, c.rail_v);
             f.r = Some(Resistance {
                 ohm: c.r_ohm,
@@ -1822,6 +1833,7 @@ mod tests {
                 sink: &mut sink,
                 stop,
                 clock: &clock,
+                tell: &crate::steps::untold,
             };
             let ran = block_on(body(
                 &mut rig,

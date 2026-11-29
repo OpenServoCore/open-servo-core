@@ -2,20 +2,44 @@
 //! save keeps before anything is written: the notebooks' state record
 //! (`scorecard.servo_state`), so `oscnb.constants restore` reads it too.
 
-use osc_client::data_state::{self, DataState};
 use osc_client::descriptor::{Access, Descriptor, Field};
 use osc_client::pos_lut::{self, INTERVALS, PosLut};
-use osc_client::stamp::{UNSTAMPED, Verdict};
-use osc_client::{Client, Error, Id, LinkError, pipe::Pipe};
+use osc_client::store_state::{self, StoreState};
+use osc_client::{Client, Error, Id, pipe::Pipe};
+use osc_protocol::table::{IDENTITY_END, IDENTITY_START};
 use serde_json::{Map, Value, json};
 
 use crate::pyjson::{self, hex};
-use crate::set::{self, COMMS, NEVER, STAMP, SetError, SetFile, WIDE, points_sha1, text_of};
+use crate::set::{self, COMMS, NEVER, SetError, SetFile, WIDE, points_sha1, text_of};
 
-/// The first field of CONTROL: CONFIG and CALIB, the regions a SAVE keeps,
-/// are the table from its first field up to this one.
-const CONTROL_FIRST: &str = "torque_enable";
+/// The saved run: CONFIG and CALIB, the regions a SAVE keeps with the
+/// read profiles behind them, are the table from the first bus setting up
+/// to the profiles.
+const SAVED_FIRST: &str = "id";
+const SAVED_END: &str = "profile_words";
+const TORQUE: &str = "torque_enable";
 const ORIGIN: &str = "servo-state";
+/// The register a record read on CALIB layout 7 holds and no servo has
+/// since: a restore never writes it.
+const OLD_STAMP: &str = "plant_stamp";
+/// The fields the descriptor names otherwise now, old name to new: the
+/// bytes are the same. A set or a record written before holds the old
+/// name; a set loads as it was written, under the new name's protection,
+/// and a restore, an install and a check take the old name as the new.
+pub const RENAMED: [(&str, &str); 4] = [
+    ("i_cont_counts", "yield_current_counts"),
+    ("recip_ke_q", "recip_ke_q610"),
+    ("ke_vpc_q", "ke_vpc_q412"),
+    ("stall_tau_trip_counts", "collision_trip_counts"),
+];
+
+/// Today's name of a field a set or a record names.
+pub fn current(name: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map_or(name, |(_, new)| new)
+}
 
 pub(crate) fn field<'a>(d: &'a Descriptor, name: &str) -> Result<&'a Field, Error> {
     d.field(name)
@@ -27,59 +51,69 @@ pub struct State {
     /// CONFIG and CALIB from `base`.
     pub base: u16,
     pub raw: Vec<u8>,
+    /// The identity block (protocol sec 5.4), from `IDENTITY_START`: the
+    /// record's identity fields, outside the saved run.
+    pub identity: Vec<u8>,
     pub lut: PosLut,
-    pub stamp: Verdict,
-    pub data: DataState,
+    /// The store bits, the unsaved bit and the refused modes.
+    pub store: StoreState,
+    /// `status_flags` UNSAVED: what the servo runs differs from what a
+    /// reboot loads.
+    pub unsaved: bool,
     pub torque: bool,
 }
 
 pub async fn read<P: Pipe>(c: &mut Client<P>, id: Id, d: &Descriptor) -> Result<State, Error> {
-    let end = field(d, CONTROL_FIRST)?.addr;
-    let base = d
-        .fields
-        .iter()
-        .map(|f| f.addr)
-        .filter(|&a| a < end)
-        .min()
-        .unwrap_or(end);
+    let (base, end) = saved_run(d)?;
+    let identity = c.read_span(id, IDENTITY_START, IDENTITY_END).await?;
     let raw = c.read_span(id, base, end).await?;
     let lut = pos_lut::read(c, id, d).await?;
-    let data = data_state::read(c, id, d).await?;
-    let torque = field(d, CONTROL_FIRST)?;
+    let store = store_state::read(c, id, d).await?;
+    let unsaved = store.unsaved();
+    let torque = field(d, TORQUE)?;
     let torque = c
         .read(id, torque.addr, 1)
         .await?
         .first()
         .is_some_and(|&b| b != 0);
-    let mut state = State {
+    Ok(State {
         base,
         raw,
+        identity,
         lut,
-        stamp: Verdict {
-            stored: UNSTAMPED,
-            computed: UNSTAMPED,
-        },
-        data,
+        store,
+        unsaved,
         torque,
-    };
-    let desync = |m: String| Error::Link(LinkError::Desync(m));
-    let stamp = d.stamp()?;
-    let Some(&[lo, hi]) = state.bytes(field(d, STAMP)?) else {
-        return Err(desync("plant_stamp is not two bytes".into()));
-    };
-    state.stamp = Verdict {
-        stored: u16::from_le_bytes([lo, hi]),
-        computed: stamp
-            .compute(base, &state.raw, state.lut.effective().map(|k| &k[..]))
-            .map_err(|e| desync(e.to_string()))?,
-    };
-    Ok(state)
+    })
+}
+
+/// The saved run `[base, end)`, found by name: from `id` up to
+/// `profile_words`.
+pub fn saved_run(d: &Descriptor) -> Result<(u16, u16), Error> {
+    Ok((field(d, SAVED_FIRST)?.addr, field(d, SAVED_END)?.addr))
 }
 
 impl State {
     pub fn bytes(&self, f: &Field) -> Option<&[u8]> {
-        let lo = (f.addr as usize).checked_sub(self.base as usize)?;
-        self.raw.get(lo..lo + f.width as usize)
+        let (from, at) = if f.addr < IDENTITY_END {
+            (&self.identity, f.addr.checked_sub(IDENTITY_START)?)
+        } else {
+            (&self.raw, f.addr.checked_sub(self.base)?)
+        };
+        from.get(at as usize..at as usize + f.width as usize)
+    }
+
+    /// The fields a record of this state lists: the identity block's,
+    /// then the saved run's.
+    fn listed<'a>(&self, d: &'a Descriptor) -> Vec<&'a Field> {
+        let end = self.base as usize + self.raw.len();
+        d.fields
+            .iter()
+            .filter(|f| {
+                let a = f.addr as usize;
+                a < IDENTITY_END as usize || (a >= self.base as usize && a < end)
+            })
+            .collect()
     }
 
     pub fn text(&self, f: &Field) -> Value {
@@ -100,35 +134,29 @@ impl State {
         points_sha1(&self.lut.points)
     }
 
-    /// The data state as `osc status` says it.
-    pub fn data_said(&self) -> String {
-        if self.data.flags == 0 {
-            "clean".into()
-        } else {
-            self.data.names()
-        }
+    /// The settings word as `osc-bus status` says it: `loaded`, or
+    /// `defaults: CONFIG, CALIB`.
+    pub fn settings_said(&self) -> String {
+        self.store.settings()
     }
 
-    /// The stamp as `osc status` says it.
-    pub fn stamp_said(&self) -> String {
-        let v = self.stamp;
-        if v.stored == UNSTAMPED {
-            format!("unstamped; live set {:#06x}", v.computed)
-        } else if v.matches() {
-            format!("{:#06x} = live set", v.stored)
-        } else {
-            format!("{:#06x} != live set {:#06x}", v.stored, v.computed)
-        }
+    /// The modes the servo refuses now, as `osc-bus status` says them.
+    pub fn refused_said(&self) -> String {
+        self.store.refused_said()
+    }
+
+    pub fn unsaved_said(&self) -> &'static str {
+        if self.unsaved { "yes" } else { "no" }
+    }
+
+    /// The servo's fingerprint: its record's hash.
+    pub fn hash(&self, d: &Descriptor) -> String {
+        self.record(d)["hash"].as_str().unwrap_or_default().into()
     }
 
     /// The record of this state, its hash the notebooks' `state_hash`.
     pub fn record(&self, d: &Descriptor) -> Value {
-        let end = self.base as usize + self.raw.len();
-        let ours: Vec<&Field> = d
-            .fields
-            .iter()
-            .filter(|f| (f.addr as usize) < end)
-            .collect();
+        let ours = self.listed(d);
         let fields: Map<String, Value> = ours
             .iter()
             .map(|f| (f.name.clone(), self.text(f)))
@@ -151,8 +179,9 @@ impl State {
             "writable": writable,
             "pos_table": {"state": self.table_state(), "points_sha1": self.points_sha1(), "points": hex(&points)},
             "wide_codes": self.slots(d).map(|s| hex(&s)),
-            "stamp": self.stamp_said(),
-            "data_state": self.data_said(),
+            "settings": self.settings_said(),
+            "refused_modes": self.refused_said(),
+            "unsaved": self.unsaved,
         });
         let hash = state_hash(&doc);
         if let Some(m) = doc.as_object_mut() {
@@ -162,21 +191,36 @@ impl State {
     }
 }
 
-/// What a state record's hash covers: all of it but the decoded fields,
-/// which `raw` holds, the descriptor's writable list, and the points,
-/// which their sha1 stands for.
+/// What a state record's hash covers: the table bytes and the position
+/// table. Not the decoded fields, which `raw` holds, the descriptor's
+/// writable list, the points, which their sha1 stands for, or what the
+/// servo says of its state (`settings`, `refused_modes`, `unsaved`).
 pub fn state_hash(doc: &Value) -> String {
+    pyjson::hash(&hashed(doc))
+}
+
+fn hashed(doc: &Value) -> Value {
     let get = |k: &str| doc.get(k).cloned().unwrap_or(Value::Null);
     let table = doc.get("pos_table");
     let t = |k: &str| table.and_then(|t| t.get(k)).cloned().unwrap_or(Value::Null);
-    pyjson::hash(&json!({
+    json!({
         "addr": get("addr"),
         "raw": get("raw"),
         "pos_table": {"state": t("state"), "points_sha1": t("points_sha1")},
         "wide_codes": get("wide_codes"),
-        "stamp": get("stamp"),
-        "data_state": get("data_state"),
-    }))
+    })
+}
+
+/// The hash a record written while servos carried a plant stamp holds:
+/// the same and the `stamp` and `data_state` lines.
+fn stamped_hash(doc: &Value) -> String {
+    let mut h = hashed(doc);
+    if let Some(m) = h.as_object_mut() {
+        for k in ["stamp", "data_state"] {
+            m.insert(k.into(), doc.get(k).cloned().unwrap_or(Value::Null));
+        }
+    }
+    pyjson::hash(&h)
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -197,18 +241,23 @@ pub struct Record {
 }
 
 impl Record {
-    /// Refused when its hash is not its content's, when its points are not
-    /// the ones its sha1 names, or when it was no clean state.
+    /// Refused when its hash is not its content's or when its points are
+    /// not the ones its sha1 names. The stored state it was read in is no
+    /// refusal: a record of a servo on its defaults restores like any. A
+    /// record from a servo with a plant stamp reads under the hash it was
+    /// written with.
     pub fn parse(text: &str) -> Result<Self, SetError> {
         let bad = |why: &str| SetError(format!("the record {why}"));
         let doc: Value = serde_json::from_str(text).map_err(|e| SetError(e.to_string()))?;
-        if doc.get("hash").and_then(Value::as_str) != Some(state_hash(&doc).as_str()) {
+        let held = doc.get("hash").and_then(Value::as_str);
+        let stamped = doc.get("stamp").is_some();
+        let want = if stamped {
+            stamped_hash(&doc)
+        } else {
+            state_hash(&doc)
+        };
+        if held != Some(want.as_str()) {
             return Err(bad("is not what its hash says"));
-        }
-        if doc.get("data_state").and_then(Value::as_str) != Some("clean") {
-            return Err(bad(
-                "is of a state that is not clean: a reboot puts a stored state back",
-            ));
         }
         let table = doc.get("pos_table");
         let bytes = table
@@ -251,14 +300,13 @@ impl Record {
             .flatten()
             .filter_map(Value::as_str)
         {
-            if COMMS.contains(&name) || NEVER.contains(&name) || name == WIDE {
+            if COMMS.contains(&name) || NEVER.contains(&name) || name == WIDE || name == OLD_STAMP {
                 continue;
             }
+            let value = fields.get(name).cloned().unwrap_or(Value::Null);
+            let name = current(name);
             let mut e = Map::new();
-            e.insert(
-                "value".into(),
-                fields.get(name).cloned().unwrap_or(Value::Null),
-            );
+            e.insert("value".into(), value);
             own(&mut e);
             e.insert(
                 "protection".into(),
@@ -292,5 +340,53 @@ impl Record {
         doc.insert("fields".into(), Value::Object(out));
         doc.insert("previous".into(), Value::Null);
         SetFile::sealed(doc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::steps::testkit::{self, ID};
+    use futures_lite::future::block_on;
+
+    /// The saved run is found by two names, `id` up to `profile_words`:
+    /// CONFIG and CALIB, one span. The record lists the identity block's
+    /// fields beside it, from the identity read, and nothing live.
+    #[test]
+    fn a_state_record_runs_from_id_to_profile_words() {
+        let d = testkit::descriptor();
+        let (mut c, _) = testkit::servo(2000, Box::new(|_, _| {}));
+        let s = block_on(read(&mut c, ID, &d)).expect("state");
+        let (id, profiles) = (testkit::addr(&d, "id"), testkit::addr(&d, "profile_words"));
+        assert_eq!(s.base, id);
+        assert_eq!(s.raw.len(), (profiles - id) as usize);
+        let r = s.record(&d);
+        assert_eq!(r["addr"], json!(id));
+        let fields = r["fields"].as_object().expect("fields");
+        for name in [
+            "model_number",
+            "firmware_version",
+            "id",
+            "pos_min_phys_counts",
+            "r_q12",
+            "shunt_settle_q4",
+        ] {
+            assert!(fields.contains_key(name), "{name} listed");
+        }
+        for name in [
+            "fault_flags",
+            "theta_hat_q16",
+            "torque_enable",
+            "profile_words",
+        ] {
+            assert!(!fields.contains_key(name), "{name} is not saved");
+        }
+        let fw = block_on(osc_client::common::identity(&mut c, ID))
+            .expect("identity")
+            .fw;
+        assert_eq!(fields["firmware_version"], json!(fw));
+        let writable = r["writable"].as_array().expect("writable");
+        assert!(!writable.contains(&json!("firmware_version")));
+        assert!(!writable.contains(&json!("vdd_mv")), "vdd_mv is read-only");
     }
 }

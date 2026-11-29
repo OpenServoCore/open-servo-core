@@ -36,7 +36,7 @@ use osc_servo_drivers::bus::LinkDiag;
 use self::boot::{BootTx, FakeBoot};
 use self::core::{Core, Event, TICKS_PER_US, Talker, break_ticks, break_wake_lead, byte_ticks};
 use self::cpu::{Cpu, KERNEL_PERIOD, Vector};
-use self::providers::Handles;
+use self::providers::{Handles, RING_LEN};
 use self::resample::{CrossRx, RxOut};
 use self::servo::SimServo;
 
@@ -46,7 +46,9 @@ pub use self::cpu::{
 };
 pub use self::host::{HOST_MARK_LAG_US, HostEvent};
 pub use self::servo::{
-    DEV_V006_BEMF_MIN_TICKS, DEV_V006_I_SETTLE_GAIN, DEV_V006_SENSE, DEV_V006_SENSE_EXT,
+    BOARD_FILES, BoardFile, DEV_V006_BEMF_MIN_TICKS, DEV_V006_DEFAULTS, DEV_V006_I_SETTLE_GAIN,
+    DEV_V006_PROTECTION, DEV_V006_RAIL_FLOOR_COUNTS, DEV_V006_RAIL_FLOOR_MV, DEV_V006_SENSE,
+    DEV_V006_SENSE_EXT,
 };
 pub use self::store::{Kind as ImageKind, RamStore, Tear};
 
@@ -72,6 +74,19 @@ pub enum BreakWake {
     /// Each wake flips between the two: service latency straddling the
     /// byte's landing.
     Alternating,
+}
+
+/// Which of a break's two DMA transfers lands first, both due at the
+/// detector's fire: the stamp's latch of the RX ring's position, or the
+/// drain of the break's `0x00` (protocol sec 3.4).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum StampOrder {
+    /// The stamp reads the `0x00`'s own ring index, as the bench reads it
+    /// at every rate.
+    LatchFirst,
+    /// The stamp reads one past it: the byte drained first, so every wake
+    /// finds it rung, whatever its [`BreakWake`] order.
+    DrainFirst,
 }
 
 /// Who put a frame on the wire, as recorded.
@@ -138,6 +153,8 @@ pub struct Sim {
     break_wake: BreakWake,
     /// The next [`BreakWake::Alternating`] wake trails its byte.
     alternate_after: bool,
+    /// Stamp order of every break (see [`Self::set_stamp_order`]).
+    stamp_order: StampOrder,
     /// Service lag of every break wake, us (see [`Self::set_wake_lag_us`]).
     wake_lag_us: Option<Box<dyn FnMut() -> f64>>,
 }
@@ -223,6 +240,7 @@ impl Sim {
             data_jobs: true,
             break_wake: BreakWake::BeforeByte,
             alternate_after: false,
+            stamp_order: StampOrder::LatchFirst,
             wake_lag_us: None,
         }
     }
@@ -244,6 +262,12 @@ impl Sim {
     /// ([`BreakWake::BeforeByte`] by default).
     pub fn set_break_wake(&mut self, w: BreakWake) {
         self.break_wake = w;
+    }
+
+    /// Order every later break's position stamp against its 0x00's drain
+    /// ([`StampOrder::LatchFirst`] by default).
+    pub fn set_stamp_order(&mut self, o: StampOrder) {
+        self.stamp_order = o;
     }
 
     /// Attach the production host engine at the sim's wire rate. Submit
@@ -313,9 +337,22 @@ impl Sim {
     /// a no-op that far out and runs to it, so servo-side horizons that need
     /// wire silence (starve resync, sec 3.4) actually elapse.
     pub fn idle(&mut self, us: u64) {
-        let t = self.core.borrow().now() + us * TICKS_PER_US;
-        self.core.borrow_mut().schedule(Event::Idle, t);
+        let mut c = self.core.borrow_mut();
+        let t = c.now() + us * TICKS_PER_US;
+        if let Some(paused) = c.idle_ticks.as_mut() {
+            *paused += us * TICKS_PER_US;
+        }
+        c.schedule(Event::Idle, t);
+        drop(c);
         self.run();
+    }
+
+    /// From here [`Self::idle`]'s pauses do not count toward the 60 s
+    /// runaway guard on sim time; the event guard still holds. A long-lived
+    /// sim (the browser's simulated servo) waits minutes torque off, as a
+    /// resume's cooling wait does, where a test scenario never should.
+    pub fn uncap_idle(&mut self) {
+        self.core.borrow_mut().idle_ticks.get_or_insert(0);
     }
 
     /// A new host session on the pipe (the adapter's USB bus reset,
@@ -541,8 +578,8 @@ impl Sim {
     }
 
     /// Model the chip main loop's data-job poll (`data_state` module): the
-    /// checkpoint a covered or stamp write posts and the verdict a LUT
-    /// COMMIT posts land after the reply, once the handler body returns. On
+    /// verdict a LUT COMMIT posts lands after the reply, once the handler
+    /// body returns. On
     /// by default; off, a scenario services servo `i` by hand through
     /// [`Self::poll_data_job`], or splits the run from its publish with
     /// [`Self::data_job_run`] and [`Self::data_job_publish`] to land a
@@ -1193,6 +1230,10 @@ impl Sim {
         let t = &mut self.tels[j];
         if copied {
             t.encoded += 1;
+            if t.encoded == 1 {
+                self.cpus[j].kernel_burst_start();
+                cost += c.pickup;
+            }
             let at = t.encoded % STREAM_SAMPLES_MAX as u32;
             if at == 1 {
                 cost += c.head;
@@ -1510,7 +1551,9 @@ impl Sim {
         }
         let now = self.core.borrow().now();
         let h = &self.handles[j];
-        h.stamps.latch(h.deadline.local_u64(now) as u16);
+        let past = (self.stamp_order == StampOrder::DrainFirst) as usize;
+        let at = (h.ring.cursor() as usize + past) % RING_LEN;
+        h.stamps.latch(h.deadline.local_u64(now) as u16, at as u16);
         let after = match self.break_wake {
             BreakWake::BeforeByte => false,
             BreakWake::AfterByte => true,
@@ -1518,7 +1561,7 @@ impl Sim {
                 self.alternate_after = !self.alternate_after;
                 !self.alternate_after
             }
-        };
+        } || past == 1;
         if after {
             self.handles[j].ring.push(0x00);
             self.wake(j);

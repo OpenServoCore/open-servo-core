@@ -17,14 +17,15 @@ pub mod calib;
 mod client;
 pub mod common;
 pub mod cyclic;
-pub mod data_state;
 pub mod descriptor;
 mod error;
+#[cfg(any(test, all(feature = "webusb", target_arch = "wasm32")))]
+mod in_queue;
 pub mod mgmt;
 pub mod pipe;
 pub mod pos_lut;
 pub mod session;
-pub mod stamp;
+pub mod store_state;
 #[cfg(feature = "bench")]
 pub mod wire;
 
@@ -37,6 +38,7 @@ pub mod webusb;
 
 pub use client::{
     Chain, Client, DEFAULT_GUARD, Ping, Reply, Status, StreamReply, TbFrame, TbReply,
+    layout_matches,
 };
 pub use error::{Error, LinkError, RejectReason};
 pub use session::BusMode;

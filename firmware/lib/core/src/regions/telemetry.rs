@@ -13,9 +13,11 @@ pub struct TelemetryCommon {
     /// The sec 5.3 alarm register -- ALERT's read target.
     #[ct_field(access = ro)]
     pub fault_flags: u8,
-    /// Bit 0 = config-dirty, modified-since-save (sec 9.4): set when a
-    /// committed write lands in CONFIG or PROFILE, cleared by a successful
-    /// SAVE; boot state is clean. Bits 1-7 reserved.
+    /// sec 5.4 / 9.4, `osc_protocol::table::STATUS_FLAG_*`. Bit 0 unsaved:
+    /// set when a committed write lands in CONFIG, CALIB or PROFILE or a
+    /// position table STORE or COMMIT runs. Bits 1 and 2: boot loaded no
+    /// CONFIG, no CALIB image, and defaults run. A successful SAVE clears
+    /// all three. Bits 3-7 reserved. Written by boot and bus dispatch.
     #[ct_field(access = ro)]
     pub status_flags: u8,
     #[ct_field(access = ro)]
@@ -30,28 +32,27 @@ pub struct TelemetryCommon {
     pub _rsvd_tail: [u8; 20],
 }
 
-/// Model-specific mode + fault detail: sec 5.4 keeps only the alarm byte
-/// common; which faults exist and what the codes mean vary by node.
+/// Model-specific state: sec 5.4 keeps only the alarm byte common; which
+/// faults exist and what the codes mean vary by node. The four bytes a
+/// user checks first, together.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
-pub struct TelemetryMode {
+pub struct TelemetryState {
     #[ct_field(access = ro)]
     pub mode_active: u8,
     #[ct_field(access = ro)]
     pub fault_code: u8,
-    /// Whether a back-EMF boxcar fed the velocity loop's speed this
-    /// period (`estimator::OmegaBlend`): 1 = `omega_bemf_cps` is that
-    /// boxcar, 0 = none closed.
+    /// The modes the belt refuses now (`kernel::config::belt`): bit
+    /// `mode as u8` set. Published at every configuration take, so it
+    /// reads within a medium period of the write that moved it, torque on
+    /// or off; 0 on the experiment image, which refuses nothing.
     #[ct_field(access = ro)]
-    pub omega_hat_src: u8,
-    /// Why closed loop is refused, one bit per reason (`data_state` module
-    /// consts); 0 = the persisted images and the identified set are this
-    /// servo's own. Written by boot, SAVE and the bus dispatcher's commits
-    /// (a covered write marks STAMP_MISMATCH, a stamp write and a LUT COMMIT
-    /// checkpoint), read by the kernel's entry check - the one
-    /// TELEMETRY-MODE byte the kernel does not own.
+    pub refused_modes: u8,
+    /// Which limit governs the command, published at the medium boundary:
+    /// one bit per reason (`kernel::phases::loops::limits::flag`), 0 =
+    /// nothing holds it back.
     #[ct_field(access = ro)]
-    pub data_flags: u8,
+    pub limit_flags: u8,
 }
 
 /// One control tick (protocol sec 5.6). The chip's ADC DMA lands both scans
@@ -70,13 +71,9 @@ pub struct TelemetryMode {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Block)]
 pub struct TelemetryTick {
     #[ct_field(skip)]
-    pub _scan: [u16; 10],
+    pub _scan: [u16; 9],
     #[ct_field(access = ro)]
     pub pos: u16,
-    /// The chip's 1.2 V internal reference, counted against VDD, which is
-    /// the ADC reference: VDD = 1.2 V x 4096 / vref_raw.
-    #[ct_field(access = ro)]
-    pub vref_raw: u16,
     /// Direct supply divider tap (the rail `vbus_counts` derives from).
     #[ct_field(access = ro)]
     pub vbus_raw: u16,
@@ -142,20 +139,33 @@ pub struct TelemetryEstimates {
     /// unshifted: the pot observer's omega plus the back-EMF boxcar's
     /// fast part (`estimator::OmegaBlend`).
     #[ct_field(access = ro)]
-    pub omega_hat_cps: i32,
+    pub omega_hat_q16: i32,
     /// Disturbance-torque estimate, current counts.
     #[ct_field(access = ro)]
     pub tau_d_counts: i16,
     /// Effective current ceiling after limit folds.
     #[ct_field(access = ro)]
     pub i_lim_counts: u16,
+    #[ct_field(access = ro)]
+    pub vbus_counts: u16,
     /// Winding estimate, centi-C: the board NTC plus the rise on the two
     /// heat nodes; `i16::MIN` while no NTC curve is set (`therm_flags` bit
     /// 0), `i16::MAX` on a railed NTC or a reading outside the band (bit 1).
     #[ct_field(access = ro)]
     pub t_winding_cc: i16,
+    /// The board NTC as the kernel converts it, centi-C: the winding
+    /// estimate's base.
     #[ct_field(access = ro)]
-    pub vbus_counts: u16,
+    pub t_ntc_cc: i16,
+    /// `estimator::thermal::flag`: bit 0 unset, bit 1 NTC fault; bits 2-7
+    /// reserved 0.
+    #[ct_field(access = ro)]
+    pub therm_flags: u8,
+    /// Whether a back-EMF boxcar fed the velocity loop's speed this
+    /// period (`estimator::OmegaBlend`): 1 = `omega_bemf_cps` is that
+    /// boxcar, 0 = none closed.
+    #[ct_field(access = ro)]
+    pub omega_hat_src: u8,
     /// Back-EMF boxcar, whole c/s; 0 while none closed (`omega_hat_src`
     /// reads 0 beside it).
     #[ct_field(access = ro)]
@@ -185,27 +195,68 @@ pub struct TelemetryRefs {
     /// raw ADC counts; the terminal taps read this with the rail at 0.
     #[ct_field(access = ro)]
     pub vmotor_bias_counts: u16,
+    /// The chip's 1.2 V internal reference, counted against VDD, which is
+    /// the ADC reference: VDD = 1.2 V x 4096 / vref_raw. Read once at
+    /// boot, alone, the driver parked; 0 = no reading.
     #[ct_field(access = ro)]
-    pub enc_a: u16,
-    #[ct_field(access = ro)]
-    pub enc_b: u16,
-}
-
-/// Which limit governs the command, published at the medium boundary: one
-/// bit per reason (`kernel::phases::loops::limits::flag`), 0 = nothing holds it back.
-#[repr(C)]
-#[derive(Copy, Clone, Block)]
-pub struct TelemetryLimits {
-    #[ct_field(access = ro)]
-    pub limit_flags: u8,
-    #[ct_field(skip)]
-    pub _rsvd_align: u8,
+    pub vref_raw: u16,
     /// Smallest duty whose drive window the shunt reads
     /// (`window::floor_duty`), Q15: where the OpenLoop ceiling restarts and
     /// its blind band begins. Published once, at the kernel's first tick:
     /// its input is read-only. 0 until then.
     #[ct_field(access = ro)]
     pub window_floor_q15: u16,
+    /// Smallest duty whose drive window the terminal taps read
+    /// (`window::floor_duty` of `v_window_min_ticks`), Q15: a drive whose
+    /// fit needs `va - vb` runs at or above the higher of the two floors.
+    /// Published at the kernel's first tick and at every configuration
+    /// refresh.
+    #[ct_field(access = ro)]
+    pub window_v_floor_q15: u16,
+}
+
+/// Servo health, written by the chip side (the tick interrupt, the main
+/// loop), never by the kernel. The `rw` counters follow the
+/// `TelemetryCommon` clear contract: the host writes zero to clear.
+#[repr(C)]
+#[derive(Copy, Clone, Block)]
+pub struct TelemetryHealth {
+    /// Mean share of the kernel period the tick interrupt took over the
+    /// last 4000 ticks (0.2 s at 20 kHz), Q15: 32768 = the whole period.
+    #[ct_field(access = ro)]
+    pub tick_load_mean_q15: u16,
+    /// Kernel ticks whose interrupt took longer than one period; nothing
+    /// preempts the tick, so every count is the kernel overrunning by
+    /// itself. Updated every 20 ticks. Wraps.
+    #[ct_field(access = rw)]
+    pub tick_over_count: u16,
+    /// Kernel ticks that never ran: the previous tick was still running, or
+    /// a flash SAVE stalled the core; updated every 20 ticks. Wraps.
+    #[ct_field(access = rw)]
+    pub tick_lost_count: u16,
+    /// Kernel ticks whose motor write landed after the trough, so the
+    /// width loaded at the next crest and split that pulse between two
+    /// commands; the window it drove read no current. Wraps.
+    #[ct_field(access = rw)]
+    pub write_late_count: u16,
+    /// TEL stream rows dropped because both stream buffers were waiting for
+    /// the wire. Wraps.
+    #[ct_field(access = rw)]
+    pub tel_drop_count: u16,
+    /// Smallest free stack seen since boot, bytes.
+    #[ct_field(access = ro)]
+    pub stack_free_min: u16,
+}
+
+/// The velocity loop's reference as its VELOCITY phase reads it, raw csQ16
+/// as `omega_hat_q16`, published at PUBLISH beside the estimates by an
+/// image built with `loop-margin`; 0 on the production and experiment
+/// images.
+#[repr(C)]
+#[derive(Copy, Clone, Block)]
+pub struct TelemetryInject {
+    #[ct_field(access = ro)]
+    pub bench_omega_ref_q16: i32,
 }
 
 #[repr(C)]
@@ -213,11 +264,14 @@ pub struct TelemetryLimits {
 #[ct_section(base = crate::regions::TELEMETRY_BASE_ADDR, size = crate::regions::TELEMETRY_REGION_SIZE)]
 pub struct TelemetryRegs {
     pub common: TelemetryCommon,
-    pub mode: TelemetryMode,
-    pub tick: TelemetryTick,
+    pub state: TelemetryState,
     pub estimates: TelemetryEstimates,
+    pub tick: TelemetryTick,
     pub refs: TelemetryRefs,
+    pub health: TelemetryHealth,
     #[ct_section(skip)]
-    pub _rsvd_ident: [u8; 8],
-    pub limits: TelemetryLimits,
+    pub _rsvd_align: [u8; 2],
+    pub inject: TelemetryInject,
+    #[ct_section(skip)]
+    pub _rsvd_tail: [u8; 56],
 }
