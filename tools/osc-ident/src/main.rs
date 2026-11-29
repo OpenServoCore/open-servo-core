@@ -749,6 +749,7 @@ mod tests {
     use clap::CommandFactory;
     use osc_client::fake::FakePipe;
     use osc_measure::set::{SetFile, TableFile};
+    use osc_servo_core::regions::control::addr::lifecycle::TORQUE_ENABLE;
 
     fn testdata(rel: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1065,7 +1066,10 @@ mod tests {
                 .any(|l| l.contains("torque_enable 0, read back 0")),
             "{lines:?}"
         );
-        assert_eq!(block_on(c.read(Id::new(1), 0x180, 1)).expect("read"), [0]);
+        assert_eq!(
+            block_on(c.read(Id::new(1), TORQUE_ENABLE, 1)).expect("read"),
+            [0]
+        );
         let kept: osc_measure::board::Record =
             serde_json::from_slice(&std::fs::read(root.join(files::BOARD)).expect("read"))
                 .expect("the board record");
@@ -1120,7 +1124,10 @@ mod tests {
             "{e}"
         );
         assert!(!out.join("uid").exists(), "no run folder");
-        assert_eq!(block_on(c.read(Id::new(1), 0x180, 1)).expect("read"), [0]);
+        assert_eq!(
+            block_on(c.read(Id::new(1), TORQUE_ENABLE, 1)).expect("read"),
+            [0]
+        );
         let _ = std::fs::remove_dir_all(out);
     }
 
@@ -1196,7 +1203,10 @@ mod tests {
         assert!(text.contains("step probe aborted"), "{text}");
         assert!(text.contains("torque_enable 0, read back 0"), "{text}");
         assert!(text.contains("end position"), "{text}");
-        assert_eq!(block_on(c.read(Id::new(1), 0x180, 1)).expect("read"), [0]);
+        assert_eq!(
+            block_on(c.read(Id::new(1), TORQUE_ENABLE, 1)).expect("read"),
+            [0]
+        );
         // the probe's stored writes went back, 0 differences, but set the
         // unsaved bit: the command's end reboots to clear it
         let now = block_on(osc_measure::state::read(&mut c, Id::new(1), &d)).expect("state");
@@ -1277,7 +1287,10 @@ mod tests {
             text.contains("step stops not run: it needs an accepted probe"),
             "{text}"
         );
-        assert_eq!(block_on(c.read(Id::new(1), 0x180, 1)).expect("read"), [0]);
+        assert_eq!(
+            block_on(c.read(Id::new(1), TORQUE_ENABLE, 1)).expect("read"),
+            [0]
+        );
         let _ = std::fs::remove_dir_all(out);
 
         let none = steps::StepInputs::load(None, None).expect("inputs");
@@ -1329,7 +1342,10 @@ mod tests {
             text.contains("step stops not run: it needs an accepted probe"),
             "{text}"
         );
-        assert_eq!(block_on(c.read(Id::new(1), 0x180, 1)).expect("read"), [0]);
+        assert_eq!(
+            block_on(c.read(Id::new(1), TORQUE_ENABLE, 1)).expect("read"),
+            [0]
+        );
         let _ = std::fs::remove_dir_all(out);
 
         let none = steps::StepInputs::load(None, None).expect("inputs");
@@ -1389,7 +1405,10 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("step spins refused"), "{text}");
-        assert_eq!(block_on(c.read(Id::new(1), 0x180, 1)).expect("read"), [0]);
+        assert_eq!(
+            block_on(c.read(Id::new(1), TORQUE_ENABLE, 1)).expect("read"),
+            [0]
+        );
         let _ = std::fs::remove_dir_all(out);
 
         let none = steps::StepInputs::load(None, None).expect("inputs");
@@ -1444,7 +1463,10 @@ mod tests {
                 .expect("json");
         assert_eq!(run["steps"]["verify"]["state"], "refused", "{run}");
         assert!(!root.join("results/verify.json").exists());
-        assert_eq!(block_on(c.read(Id::new(1), 0x180, 1)).expect("read"), [0]);
+        assert_eq!(
+            block_on(c.read(Id::new(1), TORQUE_ENABLE, 1)).expect("read"),
+            [0]
+        );
 
         let none = steps::StepInputs::load(None, None).expect("inputs");
         let e = block_on(steps::step_verify(

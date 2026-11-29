@@ -31,30 +31,26 @@ use osc_protocol::table;
 use osc_protocol::tel::{Chunk, Chunks};
 use osc_protocol::wire::{DEFAULT_RESPONSE_DEADLINE_US, UID_LEN};
 use osc_servo_core::estimator::thermal::{UNSET_CC, flag};
+use osc_servo_core::regions::calib::addr::kinematics::{ANGLE_MAX_CDEG, GEAR_RATIO_CENTI};
+use osc_servo_core::regions::calib::addr::pot::RAW_MAX;
+use osc_servo_core::regions::calib::addr::sense::SHUNT_R_MOHM;
 use osc_servo_core::regions::config::addr::limits::{CURRENT_LIMIT_COUNTS, THERMAL_TAU_S};
-use osc_servo_core::regions::telemetry::addr::estimates::{I_LIM_COUNTS, T_WINDING_CC};
+use osc_servo_core::regions::config::addr::loop_position::{SPEED_CEILING_CPS, VELOCITY_LIMIT_CPS};
+use osc_servo_core::regions::config::addr::pos_soft::POS_MAX_SOFT_COUNTS;
+use osc_servo_core::regions::control::addr::lifecycle::GOAL_VELOCITY;
+use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::telemetry::addr::estimates::{
+    I_LIM_COUNTS, T_WINDING_CC, VBUS_COUNTS,
+};
+use osc_servo_core::regions::telemetry::addr::tick::DUTY_TICKS as TICK;
 use osc_servo_core::regions::telemetry_ext::addr::therm::{T_NTC_CC, THERM_FLAGS};
 
-/// V006 map fact used by read/write round trips (control.lifecycle
-/// goal_velocity); the common block is the only protocol-fixed address space.
-const GOAL_VELOCITY: u16 = 396;
 /// Slot 0 of the profile region (protocol sec 5.2 pin).
-const PROFILE_SLOT0: u16 = 0x280;
-/// V006 map facts: config.loop_position.speed_ceiling_cps with the move
-/// speed `velocity_limit_cps` behind it, and the move speed the factory
-/// state comes back with: 0, the ceiling.
-const SPEED_CEILING_CPS: u16 = 68;
-const VELOCITY_LIMIT_CPS: u16 = 70;
+const PROFILE_SLOT0: u16 = table::PROFILE_START;
+/// The move speed the factory state comes back with: 0, the ceiling.
 const FACTORY_VELOCITY_LIMIT_CPS: u16 = 0;
-
-/// V006 map facts the seeded calibration lands in: calib.pot.raw_max,
-/// calib.kinematics.angle_max_cdeg and .gear_ratio_centi, the RO board fact
-/// calib.sense.shunt_r_mohm, and config.pos_soft.pos_max_soft_counts.
-const RAW_MAX: u16 = 166;
-const ANGLE_MAX_CDEG: u16 = 170;
-const GEAR_RATIO_CENTI: u16 = 172;
-const SHUNT_R_MOHM: u16 = 174;
-const POS_MAX_SOFT_COUNTS: u16 = 44;
+// One write lands the ceiling and the move speed behind it.
+const _: () = assert!(VELOCITY_LIMIT_CPS == SPEED_CEILING_CPS + 2);
 /// The soft limit a wiped store boots: 0, with the other at 0 off, so the
 /// physical stops are the travel.
 const DEFAULT_POS_MAX_SOFT_COUNTS: i32 = 0;
@@ -1958,11 +1954,9 @@ mod wire {
 
 // --- TEL stream (burst carrier) ---
 
-/// V006 map facts (control.tel): the burst arm registers, the chunks right
-/// ahead of the count; the tick block's kernel fields.
-const CHUNK0_ADDR: u16 = 0x1E2;
-const TEL_COUNT: u16 = 0x1EA;
-const TICK: u16 = 0x242;
+// One write arms a burst: the chunks sit right ahead of the count.
+const _: () = assert!(TEL_COUNT == CHUNK0_ADDR + 8);
+
 /// Duty, trough, held current and differential.
 const IDENT: Chunks = Chunks::one(TICK, 8);
 const BURST_WINDOW: Duration = Duration::from_millis(50);
@@ -2205,7 +2199,7 @@ fn tel_frame_span(chunks: Chunks, count: u16, seq: usize) -> (u64, u64, u64, u64
 
 /// Rows of every width a burst streams, one chunk and two.
 fn row_widths() -> [Chunks; 8] {
-    let vbus = 0x266;
+    let vbus = VBUS_COUNTS;
     [
         Chunks::one(TICK, 2),
         Chunks::one(TICK, 4),

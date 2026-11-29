@@ -120,6 +120,7 @@ mod tests {
     use futures_lite::future::block_on;
     use osc_client::BaudRate;
     use osc_client::fake::{FakePipe, TelSample, TelemetryTick};
+    use osc_servo_core::regions::control::addr::lifecycle::TORQUE_ENABLE;
 
     use super::*;
 
@@ -250,7 +251,7 @@ mod tests {
         assert_eq!(m["steps"]["probe"]["state"], "aborted", "{m}");
         assert_eq!(m["gather"]["state"], "not run", "{m}");
         assert_eq!(m["tune"]["state"], "not run", "{m}");
-        assert_eq!(block_on(c.read(ID, 0x180, 1)).expect("read"), [0]);
+        assert_eq!(block_on(c.read(ID, TORQUE_ENABLE, 1)).expect("read"), [0]);
         // the steps put every stored field back: the run's end reboots to
         // clear the unsaved bit their writes set
         let more = block_on(steps::clear_unsaved(&mut c, ID, &d, &before)).expect("clears");

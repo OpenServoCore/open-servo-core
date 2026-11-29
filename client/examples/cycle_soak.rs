@@ -13,7 +13,7 @@ use osc_client::{Id, ResultCode};
 use osc_protocol::table;
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_POSITION;
 
-const PROFILE_SLOT0: u16 = 0x280; // protocol sec 5.2 pin
+const PROFILE_SLOT0: u16 = table::PROFILE_START;
 
 /// Span word encoding, protocol sec 5.2: `[addr:10][count:6]`.
 const fn span_word(addr: u16, count: u16) -> u16 {

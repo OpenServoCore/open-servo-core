@@ -23,7 +23,7 @@ use serde::de::DeserializeOwned;
 
 pub const ID: Id = Id::new(1);
 /// CONTROL's first address: below it are CONFIG and CALIB, what a set holds.
-pub const CONTROL: u16 = 0x180;
+pub const CONTROL: u16 = osc_servo_core::regions::CONTROL_BASE_ADDR;
 const OSC_EXCHANGE: u8 = 0x20;
 
 pub fn path(rel: &str) -> PathBuf {

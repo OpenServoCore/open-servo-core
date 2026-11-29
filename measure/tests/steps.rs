@@ -26,10 +26,12 @@ use osc_measure::nameplate::Nameplate;
 use osc_measure::sink::MemSink;
 use osc_measure::steps::rest::{self, ROWS, Rested};
 use osc_measure::steps::{Rig, Verdict};
+use osc_servo_core::regions::control::addr::lifecycle::{
+    BUS_DEADMAN_TICKS, MODE, TORQUE_ENABLE as TORQUE,
+};
+use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR as CHUNK0, TEL_COUNT};
 
 const OSC_EXCHANGE: u8 = 0x20;
-const TORQUE: u16 = 0x180;
-const CHUNK0: u16 = 0x1e2;
 
 /// A hook on every TEL arm, its number from 1: it may reach into the rig,
 /// and fail the arm's own send.
@@ -241,8 +243,11 @@ fn rest_on_the_simulated_servo_accepts_and_moves_nothing() {
 
     // nothing a set holds was written: only CONTROL, and the mode put back
     let w = writes.borrow();
-    assert!(w.iter().all(|(a, _)| *a >= TORQUE), "{w:?}");
-    let dm = w.iter().position(|(a, _)| *a == 0x192).expect("dead-man");
+    assert!(w.iter().all(|(a, _)| *a >= common::CONTROL), "{w:?}");
+    let dm = w
+        .iter()
+        .position(|(a, _)| *a == BUS_DEADMAN_TICKS)
+        .expect("dead-man");
     let on = w
         .iter()
         .position(|(a, b)| *a == TORQUE && b == &[1])
@@ -471,9 +476,9 @@ fn every_exit_path_ends_torque_off() {
     let ends = |hook: Hook, stop: &AtomicBool, track: Vec<TelSample>| {
         let (mut c, writes) = servo(BaudRate::B3000000, track, hook);
         let r = run(&mut c, stop, &mut MemSink::default()).expect("starts");
-        let regs = block_on(c.read(ID, 0x184, 1)).expect("mode");
-        let dm = block_on(c.read(ID, 0x192, 2)).expect("dead-man");
-        let tel = block_on(c.read(ID, 0x1ea, 2)).expect("tel_count");
+        let regs = block_on(c.read(ID, MODE, 1)).expect("mode");
+        let dm = block_on(c.read(ID, BUS_DEADMAN_TICKS, 2)).expect("dead-man");
+        let tel = block_on(c.read(ID, TEL_COUNT, 2)).expect("tel_count");
         assert_eq!(
             (torque(&mut c), regs, dm, tel),
             (0, vec![0], vec![0, 0], vec![0, 0]),
@@ -528,11 +533,12 @@ mod probe {
     use osc_measure::state::State;
     use osc_measure::steps::probe::{self, NOT_METAL, ProbeInputs, Probed};
 
-    const DUTY_Q15: u16 = 0x196;
-    const ARM: u16 = 0x198;
-    const SOFT: u16 = 0x028;
-    const CURRENT_LIMIT: u16 = 0x04c;
-    const DRIVE_POLARITY: u16 = 0x04f;
+    use osc_servo_core::regions::config::addr::limits::{
+        CURRENT_LIMIT_COUNTS as CURRENT_LIMIT, DRIVE_POLARITY,
+    };
+    use osc_servo_core::regions::config::addr::pos_phys::POS_MIN_PHYS_COUNTS;
+    use osc_servo_core::regions::config::addr::pos_soft::POS_MIN_SOFT_COUNTS as SOFT;
+    use osc_servo_core::regions::control::addr::burst::{ARM, DUTY_Q15};
 
     fn board() -> Board {
         common::board()
@@ -605,7 +611,7 @@ mod probe {
             (SOFT, 8),
             (CURRENT_LIMIT, 2),
             (DRIVE_POLARITY, 1),
-            (0x184, 1),
+            (MODE, 1),
         ]
         .iter()
         .map(|&(a, n)| block_on(c.read(ID, a, n)).expect("read"))
@@ -734,8 +740,14 @@ mod probe {
     fn ends(c: &mut Client<Bus>, before: &[Vec<u8>], start: &State, p: &Probed) {
         assert_eq!(torque(c), 0, "{:?}", p.ended);
         assert!(p.ended.exit.torque_off, "{}", p.ended.exit);
-        assert_eq!(block_on(c.read(ID, 0x192, 2)).expect("dead-man"), [0, 0]);
-        assert_eq!(block_on(c.read(ID, 0x1ea, 2)).expect("tel_count"), [0, 0]);
+        assert_eq!(
+            block_on(c.read(ID, BUS_DEADMAN_TICKS, 2)).expect("dead-man"),
+            [0, 0]
+        );
+        assert_eq!(
+            block_on(c.read(ID, TEL_COUNT, 2)).expect("tel_count"),
+            [0, 0]
+        );
         assert_eq!(table_bytes(c), before, "{}", p.ended.exit);
         // each field went back, but a write to a stored field set the
         // unsaved bit, which only a SAVE or a reboot clears: the command's
@@ -884,7 +896,7 @@ mod probe {
     fn soft_limits_off_go_out_and_back_whole() {
         let (mut c, writes, rest) = rested(BaudRate::B3000000);
         block_on(c.write(ID, SOFT, &[0; 8])).expect("soft limits off");
-        let phys = block_on(c.read(ID, 0x020, 8)).expect("stops");
+        let phys = block_on(c.read(ID, POS_MIN_PHYS_COUNTS, 8)).expect("stops");
         writes.borrow_mut().clear();
         let before = table_bytes(&mut c);
         let start = block_on(osc_measure::state::read(&mut c, ID, &descriptor())).expect("state");

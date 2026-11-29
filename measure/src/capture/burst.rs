@@ -28,7 +28,8 @@ pub const SAMPLES: usize = 960;
 pub const PAGE_SAMPLES: usize = 120;
 pub const PAGES: u8 = 8;
 /// One READ of the readback section: the page and the whole header.
-pub const READ_LEN: u16 = 252;
+pub const READ_LEN: u16 =
+    readback::RESTORE_DIR.addr + readback::RESTORE_DIR.width as u16 - readback::PAGE_ECHO.addr;
 
 pub const STATE_IDLE: u8 = 0;
 pub const STATE_DONE: u8 = 3;
@@ -49,80 +50,21 @@ pub const MAX_MV: f64 = 3200.0;
 /// `limit_flags` bit 3: the stall permit's grant is live.
 pub const LIMIT_PERMIT_LIVE: u8 = 1 << 3;
 
-/// The readback section, mirrored from the table; the test holds it to
-/// the descriptor.
+/// The readback section.
 pub mod readback {
-    use super::Reg;
+    use crate::capture::rows::{Reg, reg};
 
-    pub const PAGE_ECHO: Reg = Reg {
-        name: "page_echo",
-        addr: 0x2c0,
-        width: 1,
-    };
-    pub const STATE: Reg = Reg {
-        name: "state",
-        addr: 0x2c1,
-        width: 1,
-    };
-    pub const SAMPLES: Reg = Reg {
-        name: "samples",
-        addr: 0x2c2,
-        width: 240,
-    };
-    pub const SAMPLES_LEN: Reg = Reg {
-        name: "samples_len",
-        addr: 0x3b2,
-        width: 2,
-    };
-    pub const STEP_INDEX: Reg = Reg {
-        name: "step_index",
-        addr: 0x3b4,
-        width: 2,
-    };
-    pub const START_CNT: Reg = Reg {
-        name: "start_cnt",
-        addr: 0x3b6,
-        width: 2,
-    };
-    pub const PWM_ARR: Reg = Reg {
-        name: "pwm_arr",
-        addr: 0x3b8,
-        width: 2,
-    };
-    pub const START_DIR: Reg = Reg {
-        name: "start_dir",
-        addr: 0x3ba,
-        width: 1,
-    };
-    pub const RESTORE_DIR: Reg = Reg {
-        name: "restore_dir",
-        addr: 0x3bb,
-        width: 1,
-    };
-    pub const CHANS_ECHO: Reg = Reg {
-        name: "chans_echo",
-        addr: 0x3bc,
-        width: 1,
-    };
-    pub const FRAME_LEN: Reg = Reg {
-        name: "frame_len",
-        addr: 0x3bd,
-        width: 1,
-    };
-
-    pub const ALL: [Reg; 11] = [
-        PAGE_ECHO,
-        STATE,
-        SAMPLES,
-        SAMPLES_LEN,
-        STEP_INDEX,
-        START_CNT,
-        PWM_ARR,
-        START_DIR,
-        RESTORE_DIR,
-        CHANS_ECHO,
-        FRAME_LEN,
-    ];
+    pub const PAGE_ECHO: Reg = reg("page_echo");
+    pub const STATE: Reg = reg("state");
+    pub const SAMPLES: Reg = reg("samples");
+    pub const SAMPLES_LEN: Reg = reg("samples_len");
+    pub const STEP_INDEX: Reg = reg("step_index");
+    pub const START_CNT: Reg = reg("start_cnt");
+    pub const PWM_ARR: Reg = reg("pwm_arr");
+    pub const START_DIR: Reg = reg("start_dir");
+    pub const RESTORE_DIR: Reg = reg("restore_dir");
+    pub const CHANS_ECHO: Reg = reg("chans_echo");
+    pub const FRAME_LEN: Reg = reg("frame_len");
 }
 
 use readback as reg;
@@ -766,26 +708,12 @@ mod tests {
     }
 
     #[test]
-    fn the_readback_is_the_descriptors() {
-        let p = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../descriptors/osc-servo/0.1.json"
+    fn the_readback_fits_one_read() {
+        assert!(
+            READ_LEN <= osc_protocol::wire::MAX_PAYLOAD as u16,
+            "{READ_LEN}"
         );
-        let d: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(p).expect("read")).expect("json");
-        for r in reg::ALL {
-            let f = d["fields"]
-                .as_array()
-                .and_then(|a| a.iter().find(|f| f["name"] == r.name))
-                .expect(r.name);
-            assert_eq!(
-                (f["addr"].as_u64(), f["width"].as_u64()),
-                (Some(r.addr as u64), Some(r.width as u64)),
-                "{}",
-                r.name
-            );
-        }
-        assert_eq!(off(reg::RESTORE_DIR), READ_LEN as usize - 1);
+        assert_eq!(reg::CHANS_ECHO.addr, reg::PAGE_ECHO.addr + READ_LEN);
         assert_eq!(TAIL_LEN, 2);
     }
 

@@ -452,6 +452,7 @@ async fn carry<P: Pipe>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::rows::telemetry as t;
     use crate::capture::rows::{RowFields, csv_header, csv_rows};
     use osc_protocol::tel::encode_stream_head;
     use osc_servo_core::tel::STREAM_HDR;
@@ -464,7 +465,6 @@ mod tests {
                 table[addr as usize..addr as usize + w].copy_from_slice(&v.to_le_bytes()[..w]);
             }
         };
-        use crate::capture::rows::telemetry as t;
         let u = |v: Option<u16>| v.map(i32::from);
         let i = |v: Option<i16>| v.map(i32::from);
         put(t::POS.addr, u(f.pos), 2);
@@ -590,7 +590,7 @@ mod tests {
 
     #[test]
     fn a_missing_frame_leaves_a_seq_hole_and_a_tick_jump() {
-        let pos = Chunks::one(0x236, 2);
+        let pos = Chunks::one(t::POS.addr, 2);
         let mut a = StreamAssembler::new(pos, 0).expect("arms");
         let mut out = Vec::new();
         for seq in [0u8, 1, 3] {
@@ -609,7 +609,7 @@ mod tests {
     /// stamp tells.
     #[test]
     fn dropped_rows_jump_the_ticks_not_the_seq() {
-        let pos = Chunks::one(0x236, 2);
+        let pos = Chunks::one(t::POS.addr, 2);
         let mut a = StreamAssembler::new(pos, 0).expect("arms");
         let mut out = Vec::new();
         a.push(true, false, &payload(0, false, 7, 16), &mut out);
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn the_stamps_unwrap_across_the_u16() {
-        let pos = Chunks::one(0x236, 2);
+        let pos = Chunks::one(t::POS.addr, 2);
         let mut a = StreamAssembler::new(pos, 0).expect("arms");
         let mut out = Vec::new();
         for k in 0..258u64 {

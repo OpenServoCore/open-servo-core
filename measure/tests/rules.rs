@@ -586,7 +586,7 @@ fn field_formats_match_the_descriptor() {
     }
     const COMMS: [&str; 3] = ["id", "baud_rate_idx", "response_deadline_us"];
     const NOT_RULES: [&str; 1] = ["adc_wide_mid_q4"];
-    const CONTROL_BASE: u32 = 0x180;
+    const CONTROL_BASE: u32 = osc_servo_core::regions::CONTROL_BASE_ADDR as u32;
 
     let d: Descriptor = load("../descriptors/osc-servo/0.1.json");
     let writable: Vec<&Field> = d
