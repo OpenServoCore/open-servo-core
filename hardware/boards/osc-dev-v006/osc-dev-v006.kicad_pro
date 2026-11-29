@@ -78,23 +78,63 @@
       ],
       "drc_exclusions": [
         [
-          "clearance|129500000|128620000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|b22af06e-417e-4db0-b481-7731c4ec99a5",
+          "clearance|129500000|128330000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|b22af06e-417e-4db0-b481-7731c4ec99a5",
           ""
         ],
         [
-          "clearance|134749375|123858750|047bb5c3-fb97-4c7a-a14b-01d5712c557c|5e669fd6-4d0b-4166-a9f7-fd6398eddffc",
+          "clearance|130550000|130160000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|916f3d98-a347-439d-8063-973958c23ccb",
           ""
         ],
         [
-          "clearance|137301182|130250000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|f745d7ad-4e22-4c3f-ad4a-1b4342c4f963",
+          "clearance|133759459|123857500|047bb5c3-fb97-4c7a-a14b-01d5712c557c|a2e5b9cc-a0b3-4761-aabc-096776dbb123",
           ""
         ],
         [
-          "clearance|137867568|123858750|047bb5c3-fb97-4c7a-a14b-01d5712c557c|782e4eed-dbea-4609-9905-7407eaf962ab",
+          "clearance|135532187|124610483|047bb5c3-fb97-4c7a-a14b-01d5712c557c|1a2b21a4-e26a-4567-90c7-0febc302ef47",
           ""
         ],
         [
-          "clearance|139100000|125560000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|ebff0114-b2b4-4b8d-8404-6d6804dcdb26",
+          "clearance|136700000|129330000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|7cce1c87-9f3c-400a-808a-6613a52a4ac5",
+          ""
+        ],
+        [
+          "clearance|136700000|130169999|047bb5c3-fb97-4c7a-a14b-01d5712c557c|1b35e718-3830-4858-8be5-4da5b376bd02",
+          ""
+        ],
+        [
+          "clearance|137180000|120650000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|6e80b189-e785-4da9-9903-a95724726f64",
+          ""
+        ],
+        [
+          "clearance|137867568|128550000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|f37bb907-59d4-46e1-97a8-086fe4390fbc",
+          ""
+        ],
+        [
+          "clearance|138390000|127649998|047bb5c3-fb97-4c7a-a14b-01d5712c557c|f8bbccd1-4b01-469d-a3a1-75649ada6cd2",
+          ""
+        ],
+        [
+          "clearance|138660000|122970000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|0989c865-01d6-4237-80b4-bd1d2a28d460",
+          ""
+        ],
+        [
+          "clearance|138686875|129500000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|7aad9651-bc89-4a7b-826f-56c97333aebe",
+          ""
+        ],
+        [
+          "clearance|138686875|130250000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|d7cadbf7-82cf-429b-b798-ef4ab7063283",
+          ""
+        ],
+        [
+          "clearance|139100000|127610000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|ab66bde2-53e2-4764-90aa-e6b56871efdb",
+          ""
+        ],
+        [
+          "clearance|139100000|129500000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|1151f610-862a-4197-9d7d-6321a45de44e",
+          ""
+        ],
+        [
+          "clearance|139100000|130250000|047bb5c3-fb97-4c7a-a14b-01d5712c557c|e7cc6720-1fab-450a-b5d2-f6b7fad2b2fb",
           ""
         ]
       ],
@@ -989,8 +1029,8 @@
   },
   "sheets": [
     [
-      "6062e7d2-0c72-467e-b49c-6387ba053e09",
-      "osc-dev-v006"
+      "1e728d76-963a-4d02-a5f6-92f3889aa8bb",
+      "POWER"
     ],
     [
       "77d3819f-1672-490a-859c-8df54ad0ab77",
@@ -1009,8 +1049,8 @@
       "COMMS"
     ],
     [
-      "1e728d76-963a-4d02-a5f6-92f3889aa8bb",
-      "POWER"
+      "6062e7d2-0c72-467e-b49c-6387ba053e09",
+      "osc-dev-v006"
     ]
   ],
   "text_variables": {
@@ -1018,8 +1058,8 @@
     "DRU": "osc-dev-v006.kicad_dru",
     "FAB": "JLCPCB",
     "PROJECT": "open-servo-core",
-    "REV": "Rev. 2B",
-    "STACKUP": "6L 1.6mm JLC06161H-3313"
+    "REV": "Rev. 3A",
+    "STACKUP": "4L 1.6mm JLC04161H-7628"
   },
   "tuning_profiles": {
     "meta": {
