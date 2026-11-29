@@ -41,8 +41,8 @@ fn rig(lim: u16) -> Shared {
     let sh = Shared::new();
     seed(&sh);
     sh.table.with_mut(|t| {
-        t.calib.sense.i_window_min_ticks = I_FLOOR_TICKS;
-        t.calib.sense.v_window_min_ticks = I_FLOOR_TICKS;
+        t.calib.timing.i_window_min_ticks = I_FLOOR_TICKS;
+        t.calib.timing.v_window_min_ticks = I_FLOOR_TICKS;
         t.config.limits.current_limit_counts = lim;
         // the collision trip folds the limit on its own: not under test here
         t.config.limits.collision_trip_counts = u16::MAX;
@@ -339,7 +339,7 @@ fn openloop_stall_faults_on_the_boot_response() {
         let sh = stall_rig(StallResponse::Fault);
         let (k, _) = locked_stall(&sh, goal, |sh| faults(sh) != 0);
         assert_eq!(faults(&sh), BIT_STALL, "goal {goal}");
-        assert_eq!(sh.table.with(|t| t.telemetry.mode.fault_code), CODE_STALL);
+        assert_eq!(sh.table.with(|t| t.telemetry.state.fault_code), CODE_STALL);
         assert!(matches!(last_cmd(&k), MotorCmd::Disabled), "goal {goal}");
     }
 }
@@ -468,14 +468,14 @@ fn window_floor_is_published_as_the_limiter_uses_it() {
     for ticks in [I_FLOOR_TICKS, 240] {
         let sh = rig(BLIND_LIM);
         sh.table.with_mut(|t| {
-            t.calib.sense.i_window_min_ticks = ticks;
+            t.calib.timing.i_window_min_ticks = ticks;
             t.calib.motor.r_q12 = 0;
         });
         let mut p = RlPlant::new(MID);
         p.locked = true;
         let mut k = start(&sh, &mut p, GOAL_64);
         let r = run(&mut k, &sh, &mut p, 4_000);
-        let published = sh.table.with(|t| t.telemetry.limits.window_floor_q15);
+        let published = sh.table.with(|t| t.telemetry.refs.window_floor_q15);
         let what = format!("{ticks} ticks");
         assert_eq!(
             published,
@@ -495,14 +495,14 @@ fn window_floor_is_published_as_the_limiter_uses_it() {
 fn window_v_floor_is_published_beside_the_current_floor() {
     let sh = rig(LIM);
     sh.table.with_mut(|t| {
-        t.calib.sense.i_window_min_ticks = 64;
-        t.calib.sense.v_window_min_ticks = 160;
+        t.calib.timing.i_window_min_ticks = 64;
+        t.calib.timing.v_window_min_ticks = 160;
     });
     let floors = || {
         sh.table.with(|t| {
             (
-                t.telemetry.limits.window_floor_q15,
-                t.telemetry_ext.limits_ext.window_v_floor_q15,
+                t.telemetry.refs.window_floor_q15,
+                t.telemetry.refs.window_v_floor_q15,
             )
         })
     };
@@ -517,7 +517,7 @@ fn window_v_floor_is_published_beside_the_current_floor() {
 fn low_l_rig(lim: u16, floor_ticks: u16) -> Shared {
     let sh = rig(lim);
     sh.table.with_mut(|t| {
-        t.calib.sense.i_window_min_ticks = floor_ticks;
+        t.calib.timing.i_window_min_ticks = floor_ticks;
         t.config.limits.oc_trip_counts = LOW_L_OC_TRIP;
     });
     sh

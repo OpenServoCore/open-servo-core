@@ -63,13 +63,15 @@ pub struct KernelConfig {
     /// The travel the kernel holds to: the soft limits as stored, or the
     /// physical stops while the pair is 0 / 0, off.
     pub pos_soft: ConfigPosSoft,
-    pub loop_current: ConfigLoopCurrent,
-    pub loop_velocity: ConfigLoopVelocity,
-    pub loop_position: ConfigLoopPosition,
     pub limits: ConfigLimits,
-    pub thermal: ConfigThermal,
-    pub fusion: ConfigFusion,
     pub fault_cfg: ConfigFaultCfg,
+    pub thermal: ConfigThermal,
+    pub loop_position: ConfigLoopPosition,
+    pub loop_velocity: ConfigLoopVelocity,
+    pub loop_current: ConfigLoopCurrent,
+    pub fusion: ConfigFusion,
+    /// CONFIG's reserved tail, which the span crosses to reach CALIB.
+    _config_tail: [u16; 3],
     pub motor: CalibMotor,
     pub calib_thermal: CalibThermal,
     /// The physics belt: bit `mode as u8` set refuses that mode
@@ -123,21 +125,25 @@ const _: () = {
     assert!(s.is_multiple_of(4) && (SPAN_END as usize).is_multiple_of(4));
     assert!(offset_of!(KernelConfig, pos_phys) + s == offset_of!(ControlTable, config.pos_phys));
     assert!(offset_of!(KernelConfig, pos_soft) + s == offset_of!(ControlTable, config.pos_soft));
+    assert!(offset_of!(KernelConfig, limits) + s == offset_of!(ControlTable, config.limits));
+    assert!(offset_of!(KernelConfig, fault_cfg) + s == offset_of!(ControlTable, config.fault_cfg));
+    assert!(offset_of!(KernelConfig, thermal) + s == offset_of!(ControlTable, config.thermal));
     assert!(
-        offset_of!(KernelConfig, loop_current) + s == offset_of!(ControlTable, config.loop_current)
+        offset_of!(KernelConfig, loop_position) + s
+            == offset_of!(ControlTable, config.loop_position)
     );
     assert!(
         offset_of!(KernelConfig, loop_velocity) + s
             == offset_of!(ControlTable, config.loop_velocity)
     );
     assert!(
-        offset_of!(KernelConfig, loop_position) + s
-            == offset_of!(ControlTable, config.loop_position)
+        offset_of!(KernelConfig, loop_current) + s == offset_of!(ControlTable, config.loop_current)
     );
-    assert!(offset_of!(KernelConfig, limits) + s == offset_of!(ControlTable, config.limits));
-    assert!(offset_of!(KernelConfig, thermal) + s == offset_of!(ControlTable, config.thermal));
     assert!(offset_of!(KernelConfig, fusion) + s == offset_of!(ControlTable, config.fusion));
-    assert!(offset_of!(KernelConfig, fault_cfg) + s == offset_of!(ControlTable, config.fault_cfg));
+    assert!(
+        offset_of!(KernelConfig, _config_tail) + s
+            == offset_of!(ControlTable, config.fusion) + size_of::<ConfigFusion>()
+    );
     assert!(offset_of!(KernelConfig, motor) + s == offset_of!(ControlTable, calib.motor));
     assert!(offset_of!(KernelConfig, calib_thermal) + s == offset_of!(ControlTable, calib.thermal));
     assert!(offset_of!(KernelConfig, calib_thermal) + size_of::<CalibThermal>() == 4 * SPAN_WORDS);
@@ -148,13 +154,14 @@ impl KernelConfig {
         Self {
             pos_phys: ConfigPosPhys::new(),
             pos_soft: ConfigPosSoft::new(),
-            loop_current: ConfigLoopCurrent::new(),
-            loop_velocity: ConfigLoopVelocity::new(),
-            loop_position: ConfigLoopPosition::new(),
             limits: ConfigLimits::new(),
-            thermal: ConfigThermal::new(),
-            fusion: ConfigFusion::new(),
             fault_cfg: ConfigFaultCfg::new(),
+            thermal: ConfigThermal::new(),
+            loop_position: ConfigLoopPosition::new(),
+            loop_velocity: ConfigLoopVelocity::new(),
+            loop_current: ConfigLoopCurrent::new(),
+            fusion: ConfigFusion::new(),
+            _config_tail: [0; 3],
             motor: CalibMotor::new(),
             calib_thermal: CalibThermal::new(),
             belt: belt::KE_UNSET | belt::LIMITS_UNSET,
@@ -185,8 +192,8 @@ impl KernelConfig {
         // static table, no `&T` formed (single-writer contract on `Kernel`).
         let (i_window_min_ticks, v_window_min_ticks) = unsafe {
             (
-                (&raw const (*p).calib.sense.i_window_min_ticks).read_volatile(),
-                (&raw const (*p).calib.sense.v_window_min_ticks).read_volatile(),
+                (&raw const (*p).calib.timing.i_window_min_ticks).read_volatile(),
+                (&raw const (*p).calib.timing.v_window_min_ticks).read_volatile(),
             )
         };
         self.i_window_min_ticks = i_window_min_ticks;
@@ -264,7 +271,7 @@ impl KernelConfig {
         // Finish the estimate's stores before the log calls, so its
         // inputs need not spill across them. The table keeps the host's 0.
         self.limits.yield_current_counts = limits::yield_current_or_cap(&self.limits);
-        self.tau_shift = limits::tau_shift(self.limits.thermal_tau_s);
+        self.tau_shift = limits::tau_shift(self.thermal.thermal_tau_s);
         self.tau2_shift = limits::tau_shift(tau2_s);
     }
 }

@@ -38,6 +38,7 @@ pub mod webusb;
 
 pub use client::{
     Chain, Client, DEFAULT_GUARD, Ping, Reply, Status, StreamReply, TbFrame, TbReply,
+    layout_matches,
 };
 pub use error::{Error, LinkError, RejectReason};
 pub use session::BusMode;

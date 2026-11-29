@@ -21,8 +21,8 @@ const REPLY_GAP: u32 = 12;
 fn shared_seeded() -> Shared {
     let shared = Shared::new();
     shared.table.with_mut(|t| {
-        t.config.common.model_number = 0x1234;
-        t.config.common.firmware_version = 0x7856;
+        t.identity.common.model_number = 0x1234;
+        t.identity.common.firmware_version = 0x7856;
     });
     shared
 }

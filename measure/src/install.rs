@@ -367,11 +367,12 @@ fn plan<'d>(
         if set::retired(name) {
             continue;
         }
-        let Some(f) = d
-            .fields
-            .iter()
-            .find(|f| f.name == name && f.access == osc_client::descriptor::Access::Rw)
-        else {
+        // a word this tool never writes is held to the set read-only too:
+        // `vdd_mv` is a board fact
+        let Some(f) = d.fields.iter().find(|f| {
+            f.name == name
+                && (f.access == osc_client::descriptor::Access::Rw || NEVER.contains(&name))
+        }) else {
             no.push(format!(
                 "the servo's descriptor lets a host write no {name}"
             ));

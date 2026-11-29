@@ -424,7 +424,6 @@ mod tests {
                 yield_current_counts: self.yield_current_counts,
                 stall_release_counts: self.stall_release_counts,
                 collision_trip_counts: self.collision_trip_counts,
-                thermal_tau_s: self.thermal_tau_s,
                 ..ConfigLimits::new()
             };
             limits.yield_current_counts = yield_current_or_cap(&limits);
@@ -472,8 +471,7 @@ mod tests {
     /// One SLOW period at `i_held`: its samples and the heat step on the
     /// due tick.
     fn slow_period(st: &mut LimitState, i_held: i16, cfg: &LimitCfg) {
-        let (limits, _) = cfg.blocks();
-        cycle(st, i_held, 0, [tau_shift(limits.thermal_tau_s), 0]);
+        cycle(st, i_held, 0, [tau_shift(cfg.thermal_tau_s), 0]);
     }
 
     const CFG: LimitCfg = LimitCfg {

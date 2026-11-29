@@ -94,7 +94,9 @@ mod tests {
 
     const ID: Id = Id::new(1);
     const OSC_EXCHANGE: u8 = 0x20;
-    const CONTROL: u16 = osc_servo_core::regions::CONTROL_BASE_ADDR;
+    /// CONFIG and CALIB, adjacent: what a set installs.
+    const SAVED: std::ops::Range<u16> =
+        osc_servo_core::regions::CONFIG_BASE_ADDR..osc_servo_core::regions::PROFILE_BASE_ADDR;
     const CHUNK0: u16 = osc_servo_core::regions::control::addr::tel::TEL_CHUNK0_ADDR;
     /// A raw pot near the middle of the set of record's soft range.
     const MID_POT: u16 = 1964;
@@ -550,7 +552,7 @@ mod tests {
             let mut moved: Vec<String> = l[w[0]..w[1]]
                 .iter()
                 .filter_map(|e| match e {
-                    Ev::Write(a, _) if *a < CONTROL => Some(name_at(*a)),
+                    Ev::Write(a, _) if SAVED.contains(a) => Some(name_at(*a)),
                     _ => None,
                 })
                 .collect();
@@ -773,7 +775,7 @@ mod tests {
             if n == 1 {
                 p.sim_mut().servo_table_mut(0, |t| {
                     t.telemetry.common.fault_flags = 0x40;
-                    t.telemetry.mode.fault_code = osc_client::store_state::fault::CONFIG;
+                    t.telemetry.state.fault_code = osc_client::store_state::fault::CONFIG;
                 });
             }
         });

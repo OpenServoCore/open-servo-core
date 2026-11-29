@@ -84,7 +84,7 @@ pub fn set_of_record(t: &mut ControlTable) {
     c.limits.oc_trip_counts = 2497;
     c.limits.oc_trip_ticks = 8;
     c.limits.openloop_zero_brake = false;
-    c.limits.thermal_tau_s = 2;
+    c.thermal.thermal_tau_s = 2;
     c.thermal.cutoff_cc = 9000;
     c.thermal.thermal_tau2_s = 129;
     c.fault_cfg.pos_error_time_ticks = 2000;
@@ -111,14 +111,14 @@ pub fn set_of_record(t: &mut ControlTable) {
     cal.thermal.ntc_t_ref_cc = 2430;
     cal.thermal.ntc_k1_q88 = 474;
     cal.thermal.ntc_k2_q24 = 19934;
-    cal.motor_ext.ke_uvs_per_rad = 1159;
-    cal.motor_ext.fric_breakaway_counts = 0;
+    cal.motor.ke_uvs_per_rad = 1159;
+    cal.motor.fric_breakaway_counts = 0;
     cal.pot.raw_min = 82;
     cal.pot.raw_max = 3792;
     cal.kinematics.angle_min_cdeg = 0;
     cal.kinematics.angle_max_cdeg = 18433;
     cal.kinematics.gear_ratio_centi = 30805;
-    cal.sense.vdd_mv = 3300;
+    cal.supply.vdd_mv = 3300;
     cal.gear.gear_class = 2;
 }
 
@@ -190,8 +190,8 @@ pub fn rig(cfg: impl FnOnce(&mut ControlTable)) -> Shared {
     seed(&sh);
     sh.table.with_mut(|t| {
         set_of_record(t);
-        t.calib.sense.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
-        t.calib.sense.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
+        t.calib.timing.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
+        t.calib.timing.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
     });
     sh.table.with_mut(cfg);
     lut_live(&sh, &[0; POINTS]);

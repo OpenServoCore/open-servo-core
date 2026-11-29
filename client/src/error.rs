@@ -32,6 +32,13 @@ pub enum Error {
     Lut(LutError),
     /// A firmware install the host stopped.
     Install(InstallError),
+    /// The servo runs firmware of another table layout than this host's
+    /// protocol block constants (`osc_protocol::table::LAYOUT_MINOR`): no
+    /// block was read or written. The firmware update reaches it.
+    Layout {
+        /// The packed version the servo reported.
+        fw: u16,
+    },
 }
 
 // tinyboot's `Status` is a fieldless enum without `Eq`; its `PartialEq` is
@@ -102,6 +109,16 @@ impl fmt::Display for Error {
             Error::Descriptor(m) => write!(f, "descriptor: {m}"),
             Error::Lut(e) => write!(f, "{e}"),
             Error::Install(e) => write!(f, "{e}"),
+            Error::Layout { fw } => {
+                let (major, minor, patch) = osc_protocol::version::unpack_version(*fw);
+                write!(
+                    f,
+                    "the servo runs firmware {major}.{minor}.{patch}, this host speaks the \
+                     {}.{} table: update the servo's firmware first",
+                    osc_protocol::table::LAYOUT_MAJOR,
+                    osc_protocol::table::LAYOUT_MINOR
+                )
+            }
         }
     }
 }

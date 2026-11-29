@@ -13,7 +13,7 @@ use crate::regions::burst::state as burst_state;
 use crate::regions::hooks::ControlTableHooks;
 use crate::regions::{
     CALIB_BASE_ADDR, CALIB_REGION_SIZE, CONFIG_BASE_ADDR, CONFIG_REGION_SIZE, PROFILE_BASE_ADDR,
-    PROFILE_REGION_SIZE,
+    PROFILE_REGION_SIZE, SAVED_END, SAVED_START,
 };
 use crate::tel::{Chunk, Chunks};
 use crate::traits::{Dispatch, Dispatched, GATHER_MAX, Reboot, Reply, Request, RequestCtx, Status};
@@ -259,16 +259,10 @@ impl Dispatcher<'_> {
     /// it); a position table STORE or COMMIT marks it at its run
     /// (`pos_lut_after_commit`).
     fn mark_unsaved_if_persistent(&self, addr: u16, len: u16) {
-        const CALIB_END: u16 = CALIB_BASE_ADDR + CALIB_REGION_SIZE;
-        const PROFILE_END: u16 = PROFILE_BASE_ADDR + PROFILE_REGION_SIZE;
-        // CONFIG starts at 0 and CALIB follows it, so "before CALIB's end"
-        // is their whole intersect test.
-        const _: () = assert!(
-            CONFIG_BASE_ADDR == 0 && CALIB_BASE_ADDR == CONFIG_BASE_ADDR + CONFIG_REGION_SIZE
-        );
+        // CONFIG, CALIB and PROFILE are adjacent (`regions::SAVED_START`),
+        // so one range is their whole intersect test.
         let end = addr.saturating_add(len);
-        let hits = addr < CALIB_END || (addr < PROFILE_END && end > PROFILE_BASE_ADDR);
-        if hits {
+        if addr < SAVED_END && end > SAVED_START {
             self.shared
                 .table
                 .with_mut(|t| t.telemetry.common.status_flags |= STATUS_FLAG_UNSAVED);
@@ -297,7 +291,7 @@ impl Dispatcher<'_> {
         // front, 4-aligned: the TX engine copies them with one word load.
         let data = RegisterFile::read(
             &self.shared.table,
-            crate::regions::config::addr::common::MODEL_NUMBER,
+            crate::regions::identity::addr::common::MODEL_NUMBER,
             4,
         )
         .unwrap_or(&[]);

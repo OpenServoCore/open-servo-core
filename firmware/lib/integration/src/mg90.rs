@@ -393,8 +393,8 @@ pub fn rig(lut: &[i16; POINTS], cfg: impl FnOnce(&mut ControlTable)) -> Shared {
         c.fusion.l3_q88 = 81;
         c.fault_cfg.pos_error_counts = 400;
         let cal = &mut t.calib;
-        cal.sense.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
-        cal.sense.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
+        cal.timing.i_window_min_ticks = DEV_V006_SENSE.i_window_min_ticks;
+        cal.timing.v_window_min_ticks = DEV_V006_SENSE.v_window_min_ticks;
         cal.motor.r_q12 = q(R, 12);
         cal.motor.ke_vpc_q412 = q(KE, 12);
         cal.motor.recip_ke_q610 = q(1.0 / KE, 10);
@@ -528,7 +528,7 @@ pub(crate) mod tests {
             );
         }
 
-        let floor = sh.table.with(|t| t.calib.sense.i_window_min_ticks);
+        let floor = sh.table.with(|t| t.calib.timing.i_window_min_ticks);
         let past = DEV_V006_I_SETTLE_GAIN.start_ticks + 8 * DEV_V006_I_SETTLE_GAIN.q15.len() as u16;
         for ticks in floor..=past {
             let (i, sample, w) = held(ticks);

@@ -589,13 +589,18 @@ fn field_formats_match_the_descriptor() {
     }
     const COMMS: [&str; 3] = ["id", "baud_rate_idx", "response_deadline_us"];
     const NOT_RULES: [&str; 1] = ["adc_wide_mid_q4"];
-    const CONTROL_BASE: u32 = osc_servo_core::regions::CONTROL_BASE_ADDR as u32;
+    // a read-only board fact a set still holds, pinned to the board
+    const BOARD_WORDS: [&str; 1] = ["vdd_mv"];
+    const SAVED: std::ops::Range<u32> = osc_servo_core::regions::CONFIG_BASE_ADDR as u32
+        ..osc_servo_core::regions::PROFILE_BASE_ADDR as u32;
 
-    let d: Descriptor = load("../descriptors/osc-servo/0.1.json");
+    let d: Descriptor = load("../descriptors/osc-servo/0.2.json");
     let writable: Vec<&Field> = d
         .fields
         .iter()
-        .filter(|f| f.access == "rw" && f.addr < CONTROL_BASE)
+        .filter(|f| {
+            SAVED.contains(&f.addr) && (f.access == "rw" || BOARD_WORDS.contains(&f.name.as_str()))
+        })
         .filter(|f| !COMMS.contains(&f.name.as_str()) && !NOT_RULES.contains(&f.name.as_str()))
         .collect();
     assert_eq!(writable.len(), 65);

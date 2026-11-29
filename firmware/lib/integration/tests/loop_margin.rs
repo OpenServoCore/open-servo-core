@@ -90,7 +90,7 @@ fn window_open_cps() -> f64 {
     mg90_d::rig(|_| {}).table.with(|t| {
         let m = &t.calib.motor;
         let floor =
-            t.calib.sense.i_window_min_ticks as f64 / mg90::ARR as f64 * mg90_d::VBUS as f64;
+            t.calib.timing.i_window_min_ticks as f64 / mg90::ARR as f64 * mg90_d::VBUS as f64;
         let r = m.r_q12 as f64 / 4096.0;
         (floor - mg90_d::DRAG_FC * r) / (m.ke_vpc_q412 as f64 / 4096.0)
     })
@@ -158,7 +158,7 @@ fn burst(plant: Plant, n: u16, periods: usize, cfg: impl FnOnce(&mut ControlTabl
             rows.omega
                 .push(t.telemetry.estimates.omega_hat_q16 as f64 / 65536.0);
             rows.u
-                .push(t.telemetry_ext.inject.bench_omega_ref_q16 as f64 / 65536.0);
+                .push(t.telemetry.inject.bench_omega_ref_q16 as f64 / 65536.0);
         });
     }
     rows

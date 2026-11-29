@@ -209,7 +209,7 @@ fn handshake(p: *mut ControlTable, s: u8, arm: u8) {
                     wall_pos(p),
                     (&raw const (*p).config.pos_soft).read_volatile(),
                     (&raw const (*p).config.pos_phys).read_volatile(),
-                    (&raw const (*p).telemetry.limits.limit_flags).read_volatile(),
+                    (&raw const (*p).telemetry.state.limit_flags).read_volatile(),
                 )
             };
             let travel = soft.or_stops(&phys);
@@ -631,7 +631,7 @@ mod tests {
             r.set(|t| t.control.lifecycle.stall_permit = true);
             assert_eq!(r.arm(EDGE_2S), state::REJECTED, "pos {pos} requested");
             r.release();
-            r.set(|t| t.telemetry.limits.limit_flags = flag::PERMIT);
+            r.set(|t| t.telemetry.state.limit_flags = flag::PERMIT);
             assert_eq!(r.arm(EDGE_2S), state::ARMED, "pos {pos} granted");
         }
         for pos in [SOFT_MIN as u16 + 1, SOFT_MAX as u16 - 1] {

@@ -73,7 +73,7 @@ pub fn parse_u16(s: &str) -> Result<u16> {
 }
 
 /// The osc-servo descriptor the bench tools name fields through.
-const DESCRIPTOR: &str = include_str!("../../../descriptors/osc-servo/0.1.json");
+const DESCRIPTOR: &str = include_str!("../../../descriptors/osc-servo/0.2.json");
 
 /// A control-table address: decimal, `0x` hex, or a descriptor field name.
 pub fn parse_addr(s: &str) -> Result<u16> {

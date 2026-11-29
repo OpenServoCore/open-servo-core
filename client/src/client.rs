@@ -3,6 +3,7 @@
 //! client cannot emit a malformed instruction; the engine re-validates and
 //! its rejections surface as [`Error::Link`].
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures_lite::future;
@@ -10,6 +11,7 @@ use osc_host::engine::{Command, Outcome, TbExpect};
 use osc_host::link::record::{self as rec, ExchangeResult};
 use osc_protocol::build;
 use osc_protocol::table;
+use osc_protocol::version::unpack_version;
 use osc_protocol::wire::{BaudRate, Id, Inst, Opcode, ResultCode};
 
 use crate::error::{Error, LinkError, RejectReason};
@@ -139,6 +141,18 @@ pub struct Client<P: Pipe> {
     guard: Duration,
     resend: bool,
     resent: u32,
+    /// Each id's packed firmware version as its last PING or identity read
+    /// reported it this session; a discover or a timeout forgets it.
+    versions: BTreeMap<u8, u16>,
+}
+
+/// Whether a servo of packed version `fw` has the protocol blocks where
+/// `osc_protocol::table` puts them (protocol sec 5.4): the same major and,
+/// while the major is 0, the exact minor; past 0 a later minor only adds.
+pub fn layout_matches(fw: u16) -> bool {
+    let (major, minor, _) = unpack_version(fw);
+    major == table::LAYOUT_MAJOR
+        && (minor == table::LAYOUT_MINOR || (major != 0 && minor > table::LAYOUT_MINOR))
 }
 
 impl<P: Pipe> Client<P> {
@@ -157,6 +171,7 @@ impl<P: Pipe> Client<P> {
             guard: DEFAULT_GUARD,
             resend: false,
             resent: 0,
+            versions: BTreeMap::new(),
         };
         let mut out = Vec::new();
         let tag = c.session.encode_get_info(&mut out);
@@ -303,6 +318,9 @@ impl<P: Pipe> Client<P> {
         let (statuses, x) = self
             .run_exchange(Command::Exchange { id, inst, payload })
             .await?;
+        if matches!(x.outcome, Outcome::Timeout { .. }) && id.is_unicast() {
+            self.versions.remove(&id.as_byte());
+        }
         Ok(Reply {
             statuses,
             outcome: x.outcome,
@@ -376,11 +394,43 @@ impl<P: Pipe> Client<P> {
         if status.payload.len() < 4 {
             return Err(desync_msg("short PING payload".into()));
         }
+        let fw = u16::from_le_bytes([status.payload[2], status.payload[3]]);
+        self.note_version(id, fw);
         Ok(Ping {
             model: u16::from_le_bytes([status.payload[0], status.payload[1]]),
-            fw: u16::from_le_bytes([status.payload[2], status.payload[3]]),
+            fw,
             alert: status.alert,
         })
+    }
+
+    /// Note the packed firmware version `id` reported (PING or identity).
+    pub(crate) fn note_version(&mut self, id: Id, fw: u16) {
+        if id.is_unicast() {
+            self.versions.insert(id.as_byte(), fw);
+        }
+    }
+
+    /// Forget every id's version: after a discover any id may be another
+    /// servo.
+    pub fn forget_versions(&mut self) {
+        self.versions.clear();
+    }
+
+    /// Stand a protocol block call (protocol sec 5.4: status, counters,
+    /// the bus settings) behind the servo's layout: the version noted this
+    /// session, or one PING where there is none. A servo of another layout
+    /// gets [`Error::Layout`] and nothing more is sent: its blocks lie
+    /// elsewhere, and only the firmware update reaches it.
+    pub async fn check_layout(&mut self, id: Id) -> Result<(), Error> {
+        let fw = match self.versions.get(&id.as_byte()) {
+            Some(&fw) => fw,
+            None => self.ping(id).await?.fw,
+        };
+        if layout_matches(fw) {
+            Ok(())
+        } else {
+            Err(Error::Layout { fw })
+        }
     }
 
     pub async fn read(&mut self, id: Id, addr: u16, count: u16) -> Result<Vec<u8>, Error> {

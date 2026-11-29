@@ -149,6 +149,7 @@ pub fn mode_names(refused: u8, d: &Descriptor) -> Vec<String> {
 }
 
 pub async fn read<P: Pipe>(c: &mut Client<P>, id: Id, d: &Descriptor) -> Result<StoreState, Error> {
+    c.check_layout(id).await?;
     let refused = field(d, "refused_modes")?;
     let code = field(d, "fault_code")?;
     let lo = table::STATUS_FLAGS;

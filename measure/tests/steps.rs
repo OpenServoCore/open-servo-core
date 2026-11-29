@@ -243,7 +243,7 @@ fn rest_on_the_simulated_servo_accepts_and_moves_nothing() {
 
     // nothing a set holds was written: only CONTROL, and the mode put back
     let w = writes.borrow();
-    assert!(w.iter().all(|(a, _)| *a >= common::CONTROL), "{w:?}");
+    assert!(w.iter().all(|(a, _)| !common::SAVED.contains(a)), "{w:?}");
     let dm = w
         .iter()
         .position(|(a, _)| *a == BUS_DEADMAN_TICKS)

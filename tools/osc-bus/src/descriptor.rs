@@ -17,7 +17,7 @@ use crate::{hex, parse_hex};
 
 /// One built-in descriptor, compiled from the checked-in export. A second
 /// built-in is one more entry.
-const BUILTINS: &[&str] = &[include_str!("../../../descriptors/osc-servo/0.1.json")];
+const BUILTINS: &[&str] = &[include_str!("../../../descriptors/osc-servo/0.2.json")];
 
 /// The compiled built-ins alone.
 pub fn load_builtins() -> Result<Registry> {
@@ -55,6 +55,10 @@ pub fn select(reg: &Registry, model: u16, fw: u16) -> Result<(&Descriptor, Optio
                 d.model, d.firmware_major, d.firmware_minor
             );
             return Ok((d, Some(note)));
+        }
+        // a 0.x table promises no compatibility: the update is the way on
+        Selection::Incompatible { .. } if major == 0 => {
+            bail!("{}", osc_client::Error::Layout { fw })
         }
         Selection::Incompatible { newest: (a, b) } => bail!(
             "no descriptor for model {model:#06x} fw {major}.{minor}; newest known {a}.{b}\ndrop a matching *.json in {}",
@@ -238,7 +242,7 @@ mod tests {
         assert_eq!(d.model, "osc-servo");
         assert!(d.fields.len() > 50);
         let id = field(&d, "id").unwrap();
-        assert_eq!(id.addr, 16);
+        assert_eq!(id.addr, osc_protocol::table::ID);
         assert_eq!(id.access, Access::Rw);
     }
 
@@ -334,11 +338,24 @@ mod tests {
 
     #[test]
     fn select_older_minor_notes() {
-        let reg = registry();
-        let b = builtin();
-        let fw = osc_protocol::version::pack_version(b.firmware_major, b.firmware_minor + 1, 0);
+        let mut b = builtin();
+        b.firmware_major = 1;
+        let mut reg = Registry::new();
+        reg.push(b.clone());
+        let fw = osc_protocol::version::pack_version(1, b.firmware_minor + 1, 0);
         let (_, note) = select(&reg, 257, fw).unwrap();
         assert!(note.unwrap().contains("fw"));
+    }
+
+    /// While the major is 0 a newer minor is another layout: no note, the
+    /// update offer.
+    #[test]
+    fn select_another_0_x_minor_bails() {
+        let reg = registry();
+        let b = builtin();
+        let fw = osc_protocol::version::pack_version(0, b.firmware_minor + 1, 0);
+        let err = select(&reg, 257, fw).unwrap_err().to_string();
+        assert!(err.contains("update the servo's firmware"), "{err}");
     }
 
     #[test]

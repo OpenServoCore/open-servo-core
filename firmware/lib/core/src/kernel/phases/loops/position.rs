@@ -349,7 +349,6 @@ mod tests {
             speed_ceiling_cps: ceiling,
             velocity_limit_cps: ceiling,
             accel_limit_q88: 0,
-            _rsvd_align: 0,
         }
     }
 

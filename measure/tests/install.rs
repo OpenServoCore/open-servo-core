@@ -48,7 +48,7 @@ fn install_writes_only_what_differs() {
     let (r, steps) = install_set(&mut c, &record());
     r.expect("the set it holds installs");
     assert_eq!(steps, []);
-    assert_eq!(writes_below(&log, CONTROL), [], "nothing written");
+    assert_eq!(saved_writes(&log), [], "nothing written");
 
     // A set written while the undervolt floor stood names it: the firmware
     // has no such field, and the install says so and writes nothing.
@@ -62,7 +62,7 @@ fn install_writes_only_what_differs() {
     let (r, steps) = install_set(&mut c, &old);
     r.expect("a set naming a retired field installs");
     assert_eq!(steps, [Step::Retired("v_undervolt_counts".to_owned())]);
-    assert_eq!(writes_below(&log, CONTROL), [], "nothing written");
+    assert_eq!(saved_writes(&log), [], "nothing written");
     let checked = block_on(check(&mut c, ID, &descriptor(), &old)).expect("check");
     assert!(checked.clean(), "{:?}", checked.differences);
 
@@ -74,7 +74,7 @@ fn install_writes_only_what_differs() {
     r.expect("one plant field installs");
     assert_eq!(wrote(&steps), ["velocity_limit_cps"]);
     assert_eq!(
-        writes_below(&log, CONTROL),
+        saved_writes(&log),
         [field_addr("velocity_limit_cps")],
         "the field alone: nothing is stamped"
     );
@@ -112,7 +112,7 @@ fn the_soft_limits_go_off_and_on_in_one_write() {
         wrote(&steps),
         ["pos_min_soft_counts", "pos_max_soft_counts"]
     );
-    assert_eq!(writes_below(&log, CONTROL)[0], pair);
+    assert_eq!(saved_writes(&log)[0], pair);
     let soft = block_on(c.read(ID, pair.0, 8)).expect("read");
     assert_eq!(soft, [0; 8]);
     let checked = block_on(check(&mut c, ID, &descriptor(), &off)).expect("check");
@@ -125,7 +125,7 @@ fn the_soft_limits_go_off_and_on_in_one_write() {
         wrote(&steps),
         ["pos_min_soft_counts", "pos_max_soft_counts"]
     );
-    assert_eq!(writes_below(&log, CONTROL)[0], pair);
+    assert_eq!(saved_writes(&log)[0], pair);
     let soft = block_on(c.read(ID, pair.0, 8)).expect("read");
     assert_eq!(soft[..4], 314i32.to_le_bytes());
     assert_eq!(soft[4..], 3560i32.to_le_bytes());
@@ -143,7 +143,7 @@ fn every_write_is_read_back() {
         let Ev::Write { addr, len } = *e else {
             continue;
         };
-        if addr >= CONTROL {
+        if !SAVED.contains(&addr) {
             continue;
         }
         let next = log[k + 1..]
@@ -223,7 +223,7 @@ fn save_writes_the_backup_before_anything_else() {
     ))
     .expect_err("no backup, no save");
     assert!(e.0.contains("the disk is full"), "{e}");
-    assert_eq!(writes_below(&log, CONTROL), [], "nothing written");
+    assert_eq!(saved_writes(&log), [], "nothing written");
     assert!(
         !log.borrow()
             .contains(&Ev::Mgmt(osc_client::MgmtOp::Save as u8))
@@ -251,7 +251,7 @@ fn save_writes_the_backup_before_anything_else() {
     let backup = at(&Ev::File(STORED.into()));
     let first_write = log
         .iter()
-        .position(|e| matches!(*e, Ev::Write { addr, .. } if addr < CONTROL))
+        .position(|e| matches!(*e, Ev::Write { addr, .. } if SAVED.contains(&addr)))
         .expect("a write");
     assert!(
         backup < first_write,
@@ -261,7 +261,7 @@ fn save_writes_the_backup_before_anything_else() {
     assert!(
         log[..backup]
             .iter()
-            .all(|e| !matches!(e, Ev::Write { addr, .. } if *addr < CONTROL))
+            .all(|e| !matches!(e, Ev::Write { addr, .. } if SAVED.contains(addr)))
     );
     assert!(matches!(steps.first(), Some(Step::Rebooted)));
     assert!(matches!(steps.get(1), Some(Step::Backup(p)) if p == STORED));
@@ -510,7 +510,7 @@ fn torque_on_refuses_every_write_verb() {
     for e in refusals {
         assert!(e.0.contains("torque_enable is on"), "{e}");
     }
-    assert_eq!(writes_below(&log, CONTROL), []);
+    assert_eq!(saved_writes(&log), []);
     assert!(
         log.borrow().iter().all(|e| !matches!(e, Ev::Mgmt(_))),
         "not even a reboot"

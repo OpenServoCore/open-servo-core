@@ -55,7 +55,7 @@ fn faults(sh: &Shared) -> u8 {
 }
 
 fn limit_flags(sh: &Shared) -> u8 {
-    sh.table.with(|t| t.telemetry.limits.limit_flags)
+    sh.table.with(|t| t.telemetry.state.limit_flags)
 }
 
 #[test]
@@ -113,9 +113,11 @@ fn the_dev_v006_boot_seed_is_pinned() {
         assert_eq!((l.yield_current_counts, l.stall_release_counts), (277, 100));
         assert_eq!(l.collision_trip_counts, u16::MAX);
         assert_eq!((l.oc_trip_counts, l.oc_trip_ticks), (2439, 8));
-        assert_eq!(l.thermal_tau_s, 4);
         let th = &c.thermal;
-        assert_eq!((th.cutoff_cc, th._rsvd, th.thermal_tau2_s), (9000, 0, 0));
+        assert_eq!(
+            (th.cutoff_cc, th.thermal_tau_s, th.thermal_tau2_s),
+            (9000, 4, 0)
+        );
         // the fold's floor is no CONFIG field: 3.5 V on the terminal taps,
         // over the 857-862 counts the rail reading stops at
         assert_eq!(osc_integration::sim::DEV_V006_RAIL_FLOOR_COUNTS, 869);
@@ -162,7 +164,7 @@ fn virgin_servo_stalls_under_the_board_trip() {
         let (i_lim, flags) = sh.table.with(|t| {
             (
                 t.telemetry.estimates.i_lim_counts as i32,
-                t.telemetry.limits.limit_flags,
+                t.telemetry.state.limit_flags,
             )
         });
         assert_eq!(i_lim, trip, "goal {goal}: the band is the trip");
@@ -190,7 +192,7 @@ fn virgin_servo_admits_current_mode_once_both_limits_are_written() {
             t.control.lifecycle.torque_enable = true;
         });
         run(k, &sh, p, 400);
-        let code = sh.table.with(|t| t.telemetry.mode.fault_code);
+        let code = sh.table.with(|t| t.telemetry.state.fault_code);
         sh.table
             .with_mut(|t| t.control.lifecycle.torque_enable = false);
         run(k, &sh, p, 40);

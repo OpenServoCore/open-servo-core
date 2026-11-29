@@ -31,11 +31,11 @@ const FLAG_UNSET: u8 = 1 << 5;
 
 fn faults(sh: &Shared) -> (u8, u8) {
     sh.table
-        .with(|t| (t.telemetry.common.fault_flags, t.telemetry.mode.fault_code))
+        .with(|t| (t.telemetry.common.fault_flags, t.telemetry.state.fault_code))
 }
 
 fn limit_flags(sh: &Shared) -> u8 {
-    sh.table.with(|t| t.telemetry.limits.limit_flags)
+    sh.table.with(|t| t.telemetry.state.limit_flags)
 }
 
 /// The record rig at rest at `lin`, torque off, `cfg` over the set.

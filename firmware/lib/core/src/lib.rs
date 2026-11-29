@@ -27,6 +27,13 @@ const _: () = assert!(
     "Cargo version exceeds the 5.5.6 packing"
 );
 
+// The protocol block constants name this layout (protocol sec 5.4).
+const _: () = assert!(
+    parse_decimal(env!("CARGO_PKG_VERSION_MAJOR")) == osc_protocol::table::LAYOUT_MAJOR
+        && parse_decimal(env!("CARGO_PKG_VERSION_MINOR")) == osc_protocol::table::LAYOUT_MINOR,
+    "the firmware's major.minor is not the layout osc_protocol::table names"
+);
+
 const fn parse_decimal(s: &str) -> u8 {
     let b = s.as_bytes();
     let mut i = 0;
@@ -57,12 +64,13 @@ pub use kernel::{Kernel, KernelTiming};
 pub use persist::{ConfigStore, StoreError};
 pub use regions::config::{BaudRate, ConfigDefaults, ProtectionDefaults, ProtectionSeed};
 pub use regions::{
-    CalibBoard, CalibKinematics, CalibMotor, CalibMotorExt, CalibPot, CalibRegs, CalibSense,
-    CalibSenseExt, CalibThermal, Characterization, ConfigCommon, ConfigFaultCfg, ConfigFusion,
-    ConfigLimits, ConfigLoopCurrent, ConfigLoopPosition, ConfigLoopVelocity, ConfigPosPhys,
-    ConfigPosSoft, ConfigRegs, ConfigThermal, ControlLifecycle, ControlRegs, ControlTable,
-    ControlTableCell, Mode, NtcSite, StallResponse, TelemetryCommon, TelemetryEstimates,
-    TelemetryMode, TelemetryRefs, TelemetryRegs, TelemetryTick,
+    CalibBoard, CalibCharacterization, CalibKinematics, CalibMotor, CalibPot, CalibRegs,
+    CalibSense, CalibSenseExt, CalibThermal, Characterization, ConfigCommon, ConfigFaultCfg,
+    ConfigFusion, ConfigLimits, ConfigLoopCurrent, ConfigLoopPosition, ConfigLoopVelocity,
+    ConfigPosPhys, ConfigPosSoft, ConfigRegs, ConfigThermal, ControlLifecycle, ControlRegs,
+    ControlTable, ControlTableCell, IdentityCommon, IdentityRegs, Mode, NtcSite, StallResponse,
+    TelemetryCommon, TelemetryEstimates, TelemetryHealth, TelemetryRefs, TelemetryRegs,
+    TelemetryState, TelemetryTick,
 };
 pub use sensor_frame::{Frame, SensorFrame};
 pub use services::bus::{Dispatcher, Session};

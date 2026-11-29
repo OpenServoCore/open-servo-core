@@ -6,15 +6,15 @@
 use osc_integration::sim::{RamStore, Sim, Source, WireFrame, assert_valid, instruction, status};
 use osc_protocol::table::STATUS_FLAG_UNSAVED;
 use osc_protocol::wire::{Id, MgmtOp, Opcode, ResultCode};
-use osc_servo_core::persist::{CALIB_LEN, CalibImage, Image, Slot};
-use osc_servo_core::regions::calib::addr::board::SHUNT_SETTLE_Q4;
+use osc_servo_core::persist::{CALIB_LEN, CONFIG_LEN, CalibImage, Image, Slot};
+use osc_servo_core::regions::calib::addr::characterization::SHUNT_SETTLE_Q4;
 use osc_servo_core::regions::calib::addr::motor::R_Q12;
-use osc_servo_core::regions::calib::addr::sense::TICK_HZ;
 use osc_servo_core::regions::calib::addr::thermal::TH_RISE_Q016;
+use osc_servo_core::regions::calib::addr::timing::TICK_HZ;
 use osc_servo_core::regions::config::addr::common::RESPONSE_DEADLINE_US;
 use osc_servo_core::regions::control::addr::lifecycle::TORQUE_ENABLE;
 use osc_servo_core::regions::telemetry::addr::common::STATUS_FLAGS;
-use osc_servo_core::regions::{CALIB_BASE_ADDR, ControlTable};
+use osc_servo_core::regions::{CALIB_BASE_ADDR, CONFIG_BASE_ADDR, ControlTable};
 use rstest::rstest;
 use rstest_reuse::apply;
 
@@ -101,7 +101,7 @@ fn save_persists_the_live_regions_and_clears_dirty(baud_idx: u8) {
     // The stored image is codec-valid and carries the written value.
     let img = store.slot(Slot::A).expect("first save lands in slot A");
     let parsed = Image::parse(&img).expect("stored image parses");
-    let at = RESPONSE_DEADLINE_US as usize;
+    let at = (RESPONSE_DEADLINE_US - CONFIG_BASE_ADDR) as usize;
     assert_eq!(parsed.config[at..at + 2], 200u16.to_le_bytes());
 }
 
@@ -214,16 +214,19 @@ fn save_seals_reserved_bytes_as_zero_and_keeps_the_fields(baud_idx: u8) {
     const JUNK: u8 = 0xA5;
     /// The CALIB reserved tail's first byte, behind the board facts block.
     const RESERVED: u16 = SHUNT_SETTLE_Q4 + 2;
-    const SEALED: usize = (CALIB_BASE_ADDR + CALIB_LEN as u16) as usize;
+    // CONFIG ++ CALIB, adjacent, indexed from CONFIG's base
+    const BASE: usize = CONFIG_BASE_ADDR as usize;
+    const SEALED: usize = CONFIG_LEN + CALIB_LEN;
+    const _: () = assert!(CALIB_BASE_ADDR as usize == BASE + CONFIG_LEN);
     let mut covered = [false; SEALED];
     for f in ControlTable::FIELDS.iter() {
-        let lo = (f.addr as usize).min(SEALED);
-        let hi = ((f.addr + f.width) as usize).min(SEALED);
+        let lo = (f.addr as usize).clamp(BASE, BASE + SEALED) - BASE;
+        let hi = ((f.addr + f.width) as usize).clamp(BASE, BASE + SEALED) - BASE;
         covered[lo..hi].fill(true);
     }
     let mut calib = [0u8; CALIB_LEN];
     for (a, b) in calib.iter_mut().enumerate() {
-        if !covered[CALIB_BASE_ADDR as usize + a] {
+        if !covered[CONFIG_LEN + a] {
             *b = JUNK;
         }
     }
@@ -234,15 +237,16 @@ fn save_seals_reserved_bytes_as_zero_and_keeps_the_fields(baud_idx: u8) {
     let live = |sim: &Sim| {
         // SAFETY: the table is repr(C) bytes and the sim is single-threaded.
         sim.servo_table(0, |t| unsafe {
-            core::slice::from_raw_parts(t as *const ControlTable as *const u8, SEALED).to_vec()
+            core::slice::from_raw_parts((t as *const ControlTable as *const u8).add(BASE), SEALED)
+                .to_vec()
         })
     };
     {
         let mut sim = sim(baud_idx);
         sim.add_servo_with_store(ID5, store);
         sim.servo_table_mut(0, |t| {
-            t.config.common._rsvd_identity = JUNK;
             t.config.common._rsvd_tail = [JUNK; 12];
+            t.config._rsvd_tail = [JUNK; 6];
         });
         let reserved = RESERVED;
         assert_eq!(read_byte(&mut sim, ID5, reserved), JUNK, "read as stored");
@@ -259,7 +263,7 @@ fn save_seals_reserved_bytes_as_zero_and_keeps_the_fields(baud_idx: u8) {
         let sealed: Vec<u8> = config.config.iter().chain(parsed.calib).copied().collect();
         for a in 0..SEALED {
             let want = if covered[a] { before[a] } else { 0 };
-            assert_eq!(sealed[a], want, "addr {a:#05x}");
+            assert_eq!(sealed[a], want, "addr {:#05x}", BASE + a);
         }
         assert_eq!(live(&sim), sealed, "the live table matches the seal");
     }

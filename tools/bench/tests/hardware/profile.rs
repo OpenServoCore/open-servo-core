@@ -3,8 +3,8 @@ use bench::osc::{build_profile_config, build_read, build_read_profile};
 use bench::run::Stats;
 use osc_protocol::wire::ResultCode;
 use osc_servo_core::regions::config::addr::common::ID;
-use osc_servo_core::regions::config::addr::common::MODEL_NUMBER;
-use osc_servo_core::regions::telemetry::addr::refs::ENC_A;
+use osc_servo_core::regions::identity::addr::common::MODEL_NUMBER;
+use osc_servo_core::regions::telemetry::addr::refs::VREF_RAW;
 use osc_servo_core::regions::telemetry::addr::tick::{POS, VBUS_RAW, VMOTOR_A};
 use serial_test::serial;
 
@@ -13,8 +13,8 @@ use crate::support::bench;
 /// The turnaround scatter from the raw telemetry block, the protocol sec 5.2
 /// cyclic-telemetry shape: pos+vbus_raw(4) at 2 mod 4, copied as two
 /// halfwords; vbus_raw+ntc_raw(4) word-aligned, copied as one word; then
-/// vmotor_a(2) and enc_a(2).
-const SCATTER: [(u16, u8); 4] = [(POS, 4), (VBUS_RAW, 4), (VMOTOR_A, 2), (ENC_A, 2)];
+/// vmotor_a(2) and the references' vref_raw(2), word-aligned.
+const SCATTER: [(u16, u8); 4] = [(POS, 4), (VBUS_RAW, 4), (VMOTOR_A, 2), (VREF_RAW, 2)];
 
 const _: () = assert!(POS % 4 == 2 && VBUS_RAW % 4 == 0);
 

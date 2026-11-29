@@ -139,6 +139,7 @@ pub async fn discover<P: Pipe>(c: &mut Client<P>) -> Result<Vec<Found>, Error> {
     // last walk returns regardless, and a caller who suspects more nodes
     // re-runs.
     const WALKS_CAP: usize = 5;
+    c.forget_versions();
     let mut prev = walk(c).await?;
     for _ in 1..WALKS_CAP {
         c.pause(4 * PROBE_SETTLE).await;
@@ -317,6 +318,11 @@ pub async fn set_baud<P: Pipe>(
     ids: &[Id],
     rate: BaudRate,
 ) -> Result<Vec<(Id, bool)>, Error> {
+    // The rate register is a protocol block's: every target must be of
+    // this host's layout before any is written.
+    for &id in ids {
+        c.check_layout(id).await?;
+    }
     for &id in ids {
         match c.write(id, table::BAUD_RATE_IDX, &[rate.as_idx()]).await {
             Ok(()) => {}
@@ -360,6 +366,9 @@ pub async fn cal_verify<P: Pipe>(
     gap_us: u16,
     gaps: u8,
 ) -> Result<Vec<CalTrace>, Error> {
+    for &id in ids {
+        c.check_layout(id).await?;
+    }
     let mut traces: Vec<CalTrace> = ids
         .iter()
         .map(|&id| CalTrace {

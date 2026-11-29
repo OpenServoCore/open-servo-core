@@ -13,7 +13,7 @@ use osc_protocol::wire::{Opcode, ResultCode};
 use osc_servo_core::BaudRate;
 use osc_servo_core::budget::Frame;
 use osc_servo_core::regions::PROFILE_BASE_ADDR;
-use osc_servo_core::regions::config::addr::common::MODEL_NUMBER;
+use osc_servo_core::regions::identity::addr::common::MODEL_NUMBER;
 use rstest::rstest;
 use rstest_reuse::apply;
 

@@ -205,7 +205,7 @@ impl SimServo {
         if let Some(v) = seed.firmware_version {
             shared
                 .table
-                .with_mut(|t| t.config.common.firmware_version = v);
+                .with_mut(|t| t.identity.common.firmware_version = v);
         }
 
         // The table is the comms authority (registry `Drivers::install` does

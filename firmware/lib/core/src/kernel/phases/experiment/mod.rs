@@ -114,9 +114,8 @@ impl Medium {
         // per-field stores.
         unsafe {
             (&raw mut (*p).telemetry.refs.current_bias_counts).write_volatile(fast.bias_counts());
-            (&raw mut (*p).telemetry.limits.limit_flags)
-                .write_volatile(permit as u8 * flag::PERMIT);
-            let md = &raw mut (*p).telemetry.mode;
+            (&raw mut (*p).telemetry.state.limit_flags).write_volatile(permit as u8 * flag::PERMIT);
+            let md = &raw mut (*p).telemetry.state;
             (&raw mut (*md).mode_active).write_volatile(Mode::OpenLoop as u8);
             (&raw mut (*md).fault_code).write_volatile(faults.code());
             (&raw mut (*p).telemetry.common.fault_flags).write_volatile(faults.mask());

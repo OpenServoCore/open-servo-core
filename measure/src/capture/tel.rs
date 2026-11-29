@@ -174,9 +174,10 @@ impl Line {
     }
 }
 
-/// The identity block, read only.
+/// The identity block and the bus rate, read only; the rate stands behind
+/// the servo's layout (`Client::check_layout`).
 pub async fn line<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<Line, Error> {
-    let n = BAUD_RATE_IDX + 1 - CAPABILITY_FLAGS;
+    let n = TEL_ROW_BYTES_MAX + 1 - CAPABILITY_FLAGS;
     let raw = c.read(id, CAPABILITY_FLAGS, n).await?;
     let short = || Error::Link(osc_client::LinkError::Desync("short identity read".into()));
     let at = |addr: u16| raw.get((addr - CAPABILITY_FLAGS) as usize).copied();
@@ -185,7 +186,12 @@ pub async fn line<P: Pipe>(c: &mut Client<P>, id: Id) -> Result<Line, Error> {
             .and_then(|b| b.try_into().ok())
             .ok_or_else(short)?,
     );
-    let idx = at(BAUD_RATE_IDX).ok_or_else(short)?;
+    c.check_layout(id).await?;
+    let idx = *c
+        .read(id, BAUD_RATE_IDX, 1)
+        .await?
+        .first()
+        .ok_or_else(short)?;
     let baud = BaudRate::from_idx(idx).ok_or_else(|| {
         Error::Link(osc_client::LinkError::Desync(format!(
             "baud_rate_idx {idx}"

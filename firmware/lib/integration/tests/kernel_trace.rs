@@ -121,9 +121,9 @@ impl Row {
         Self {
             fast_crc,
             cmd,
-            mode_active: t.telemetry.mode.mode_active,
-            fault_code: t.telemetry.mode.fault_code,
-            omega_hat_src: t.telemetry.mode.omega_hat_src,
+            mode_active: t.telemetry.state.mode_active,
+            fault_code: t.telemetry.state.fault_code,
+            omega_hat_src: t.telemetry.estimates.omega_hat_src,
             fault_flags: t.telemetry.common.fault_flags,
             pos: t.telemetry.tick.pos,
             current_bias_counts: t.telemetry.refs.current_bias_counts,

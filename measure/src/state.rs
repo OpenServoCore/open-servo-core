@@ -6,14 +6,18 @@ use osc_client::descriptor::{Access, Descriptor, Field};
 use osc_client::pos_lut::{self, INTERVALS, PosLut};
 use osc_client::store_state::{self, StoreState};
 use osc_client::{Client, Error, Id, pipe::Pipe};
+use osc_protocol::table::{IDENTITY_END, IDENTITY_START};
 use serde_json::{Map, Value, json};
 
 use crate::pyjson::{self, hex};
 use crate::set::{self, COMMS, NEVER, SetError, SetFile, WIDE, points_sha1, text_of};
 
-/// The first field of CONTROL: CONFIG and CALIB, the regions a SAVE keeps,
-/// are the table from its first field up to this one.
-const CONTROL_FIRST: &str = "torque_enable";
+/// The saved run: CONFIG and CALIB, the regions a SAVE keeps with the
+/// read profiles behind them, are the table from the first bus setting up
+/// to the profiles.
+const SAVED_FIRST: &str = "id";
+const SAVED_END: &str = "profile_words";
+const TORQUE: &str = "torque_enable";
 const ORIGIN: &str = "servo-state";
 /// The register a record read on CALIB layout 7 holds and no servo has
 /// since: a restore never writes it.
@@ -47,6 +51,9 @@ pub struct State {
     /// CONFIG and CALIB from `base`.
     pub base: u16,
     pub raw: Vec<u8>,
+    /// The identity block (protocol sec 5.4), from `IDENTITY_START`: the
+    /// record's identity fields, outside the saved run.
+    pub identity: Vec<u8>,
     pub lut: PosLut,
     /// The store bits, the unsaved bit and the refused modes.
     pub store: StoreState,
@@ -57,19 +64,13 @@ pub struct State {
 }
 
 pub async fn read<P: Pipe>(c: &mut Client<P>, id: Id, d: &Descriptor) -> Result<State, Error> {
-    let end = field(d, CONTROL_FIRST)?.addr;
-    let base = d
-        .fields
-        .iter()
-        .map(|f| f.addr)
-        .filter(|&a| a < end)
-        .min()
-        .unwrap_or(end);
+    let (base, end) = saved_run(d)?;
+    let identity = c.read_span(id, IDENTITY_START, IDENTITY_END).await?;
     let raw = c.read_span(id, base, end).await?;
     let lut = pos_lut::read(c, id, d).await?;
     let store = store_state::read(c, id, d).await?;
     let unsaved = store.unsaved();
-    let torque = field(d, CONTROL_FIRST)?;
+    let torque = field(d, TORQUE)?;
     let torque = c
         .read(id, torque.addr, 1)
         .await?
@@ -78,6 +79,7 @@ pub async fn read<P: Pipe>(c: &mut Client<P>, id: Id, d: &Descriptor) -> Result<
     Ok(State {
         base,
         raw,
+        identity,
         lut,
         store,
         unsaved,
@@ -85,10 +87,33 @@ pub async fn read<P: Pipe>(c: &mut Client<P>, id: Id, d: &Descriptor) -> Result<
     })
 }
 
+/// The saved run `[base, end)`, found by name: from `id` up to
+/// `profile_words`.
+pub fn saved_run(d: &Descriptor) -> Result<(u16, u16), Error> {
+    Ok((field(d, SAVED_FIRST)?.addr, field(d, SAVED_END)?.addr))
+}
+
 impl State {
     pub fn bytes(&self, f: &Field) -> Option<&[u8]> {
-        let lo = (f.addr as usize).checked_sub(self.base as usize)?;
-        self.raw.get(lo..lo + f.width as usize)
+        let (from, at) = if f.addr < IDENTITY_END {
+            (&self.identity, f.addr.checked_sub(IDENTITY_START)?)
+        } else {
+            (&self.raw, f.addr.checked_sub(self.base)?)
+        };
+        from.get(at as usize..at as usize + f.width as usize)
+    }
+
+    /// The fields a record of this state lists: the identity block's,
+    /// then the saved run's.
+    fn listed<'a>(&self, d: &'a Descriptor) -> Vec<&'a Field> {
+        let end = self.base as usize + self.raw.len();
+        d.fields
+            .iter()
+            .filter(|f| {
+                let a = f.addr as usize;
+                a < IDENTITY_END as usize || (a >= self.base as usize && a < end)
+            })
+            .collect()
     }
 
     pub fn text(&self, f: &Field) -> Value {
@@ -131,12 +156,7 @@ impl State {
 
     /// The record of this state, its hash the notebooks' `state_hash`.
     pub fn record(&self, d: &Descriptor) -> Value {
-        let end = self.base as usize + self.raw.len();
-        let ours: Vec<&Field> = d
-            .fields
-            .iter()
-            .filter(|f| (f.addr as usize) < end)
-            .collect();
+        let ours = self.listed(d);
         let fields: Map<String, Value> = ours
             .iter()
             .map(|f| (f.name.clone(), self.text(f)))
@@ -320,5 +340,53 @@ impl Record {
         doc.insert("fields".into(), Value::Object(out));
         doc.insert("previous".into(), Value::Null);
         SetFile::sealed(doc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::steps::testkit::{self, ID};
+    use futures_lite::future::block_on;
+
+    /// The saved run is found by two names, `id` up to `profile_words`:
+    /// CONFIG and CALIB, one span. The record lists the identity block's
+    /// fields beside it, from the identity read, and nothing live.
+    #[test]
+    fn a_state_record_runs_from_id_to_profile_words() {
+        let d = testkit::descriptor();
+        let (mut c, _) = testkit::servo(2000, Box::new(|_, _| {}));
+        let s = block_on(read(&mut c, ID, &d)).expect("state");
+        let (id, profiles) = (testkit::addr(&d, "id"), testkit::addr(&d, "profile_words"));
+        assert_eq!(s.base, id);
+        assert_eq!(s.raw.len(), (profiles - id) as usize);
+        let r = s.record(&d);
+        assert_eq!(r["addr"], json!(id));
+        let fields = r["fields"].as_object().expect("fields");
+        for name in [
+            "model_number",
+            "firmware_version",
+            "id",
+            "pos_min_phys_counts",
+            "r_q12",
+            "shunt_settle_q4",
+        ] {
+            assert!(fields.contains_key(name), "{name} listed");
+        }
+        for name in [
+            "fault_flags",
+            "theta_hat_q16",
+            "torque_enable",
+            "profile_words",
+        ] {
+            assert!(!fields.contains_key(name), "{name} is not saved");
+        }
+        let fw = block_on(osc_client::common::identity(&mut c, ID))
+            .expect("identity")
+            .fw;
+        assert_eq!(fields["firmware_version"], json!(fw));
+        let writable = r["writable"].as_array().expect("writable");
+        assert!(!writable.contains(&json!("firmware_version")));
+        assert!(!writable.contains(&json!("vdd_mv")), "vdd_mv is read-only");
     }
 }
