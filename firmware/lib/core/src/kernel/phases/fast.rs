@@ -277,11 +277,16 @@ impl Fast {
         &mut self,
         r_q12: u16,
         xw_q12: i32,
-        recip_ke_q: u16,
+        recip_ke_q610: u16,
         recip_arr_q24: u32,
     ) -> Option<i32> {
-        self.bemf
-            .close(self.seen.duty_q15, r_q12, xw_q12, recip_ke_q, recip_arr_q24)
+        self.bemf.close(
+            self.seen.duty_q15,
+            r_q12,
+            xw_q12,
+            recip_ke_q610,
+            recip_arr_q24,
+        )
     }
 
     pub fn duty_q15(&self) -> i16 {

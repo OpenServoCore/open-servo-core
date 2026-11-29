@@ -822,7 +822,7 @@ fn clapper(
     flashes: u32,
     ticks: u16,
 ) -> Result<()> {
-    let f = descriptor::field(d, "stat_flash_ticks")?;
+    let f = descriptor::field(d, "bench_lamp_ticks")?;
     let data = ticks.to_le_bytes();
     println!("flash,t_before,t_after");
     for k in 0..flashes {

@@ -59,21 +59,21 @@ pub struct ControlLifecycle {
     pub bus_deadman_ticks: u16,
 }
 
-/// Shunt-burst request. `arm` is level, not an edge: 1 asks for a capture, 0
+/// Shunt-burst request. `burst_arm` is level, not an edge: 1 asks for a capture, 0
 /// releases the result back to Idle, so a host that dies mid-run leaves a
-/// servo that only has to be told 0. `page` selects which slice of the
-/// capture the BURST section publishes. `chans` (`burst::chans`) picks the
+/// servo that only has to be told 0. `burst_page` selects which slice of the
+/// capture the BURST section publishes. `burst_chans` (`burst::chans`) picks the
 /// extras sampled behind the shunt and their layout; latched with
-/// `duty_q15` at the arm.
+/// `burst_duty_q15` at the arm.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 pub struct ControlBurst {
     #[ct_field(le = &config::addr::loop_current::DUTY_MAX_Q15, abs)]
-    pub duty_q15: i16,
-    pub arm: u8,
-    pub page: u8,
+    pub burst_duty_q15: i16,
+    pub burst_arm: u8,
+    pub burst_page: u8,
     #[ct_field(le = crate::regions::burst::chans::ALL)]
-    pub chans: u8,
+    pub burst_chans: u8,
     #[ct_field(skip)]
     pub _rsvd_align: u8,
 }
@@ -87,7 +87,7 @@ pub struct ControlBurst {
 #[repr(C)]
 #[derive(Copy, Clone, Default, Block)]
 pub struct ControlStat {
-    pub stat_flash_ticks: u16,
+    pub bench_lamp_ticks: u16,
 }
 
 /// Paged window onto the position table in RAM (`pos_lut` module).
@@ -112,17 +112,17 @@ pub struct ControlPosLut {
 
 /// TEL burst arm (protocol sec 5.6): the row's chunks of the table, then
 /// the count, so one WRITE sets the row and arms. A row is chunk 0 and,
-/// when `chunk1_len` is nonzero, chunk 1 behind it, each copied whole at
+/// when `tel_chunk1_len` is nonzero, chunk 1 behind it, each copied whole at
 /// its table layout. The chunks carry no rules: the arm admits a row
 /// (`tel::Chunks::valid`) at `tel::BAUD` only and disarms otherwise.
 #[repr(C)]
 #[derive(Copy, Clone, Block)]
 #[ct_block(hooks = crate::regions::hooks::ControlTableHookEvents)]
 pub struct ControlTel {
-    pub chunk0_addr: u16,
-    pub chunk0_len: u16,
-    pub chunk1_addr: u16,
-    pub chunk1_len: u16,
+    pub tel_chunk0_addr: u16,
+    pub tel_chunk0_len: u16,
+    pub tel_chunk1_addr: u16,
+    pub tel_chunk1_len: u16,
     /// A committed nonzero write streams that many samples (one per fast
     /// tick, batched 16 per `Stream` frame), then stops and releases the
     /// line; 0 is disarmed. Composes with HOLD/COMMIT so a goal write and
@@ -135,9 +135,9 @@ pub struct ControlTel {
 
 /// The loop-margin stimulus (kernel sec 2.7): a triangle on the velocity
 /// loop's reference in Velocity mode, rising and falling at
-/// `inject_accel_q88` (Q8.8 c/s per medium period) over halves of
-/// `inject_half_periods` medium periods, so its peak is
-/// `inject_accel_q88 x inject_half_periods / 2`. It runs only while a TEL
+/// `bench_inject_accel_q88` (Q8.8 c/s per medium period) over halves of
+/// `bench_inject_half_periods` medium periods, so its peak is
+/// `bench_inject_accel_q88 x bench_inject_half_periods / 2`. It runs only while a TEL
 /// burst streams under a loaded bus dead-man with no limit flag but the
 /// permit set; 0 in either field is off. The kernel reads the slope at most
 /// [`INJECT_ACCEL_MAX_Q88`] and the half-period at most
@@ -147,8 +147,8 @@ pub struct ControlTel {
 #[repr(C)]
 #[derive(Copy, Clone, Default, Block)]
 pub struct ControlInject {
-    pub inject_accel_q88: u16,
-    pub inject_half_periods: u16,
+    pub bench_inject_accel_q88: u16,
+    pub bench_inject_half_periods: u16,
 }
 
 /// The ceilings the kernel reads the two fields at: the triangle's peak,

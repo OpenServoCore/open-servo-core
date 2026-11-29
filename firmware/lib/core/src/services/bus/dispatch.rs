@@ -194,21 +194,23 @@ impl Dispatch for Dispatcher<'_> {
 impl Dispatcher<'_> {
     /// The row a `tel_count` write arms with: none while a shunt burst is
     /// ARMED or CAPTURING, or its arm is committed and the kernel has not
-    /// judged it yet (IDLE with `arm` at 1: the kernel judges at its next
+    /// judged it yet (IDLE with `burst_arm` at 1: the kernel judges at its next
     /// tick, which can land before this arm's lend), so the arm parks and
     /// the write still acks. DONE holds nothing: the capture is over.
     fn tel_chunks(&self) -> Chunks {
-        self.shared.table.with(|t| match t.burst.window.state {
-            burst_state::ARMED | burst_state::CAPTURING => Chunks::NONE,
-            burst_state::IDLE if t.control.burst.arm == 1 => Chunks::NONE,
-            _ => {
-                let c = &t.control.tel;
-                Chunks::two(
-                    Chunk::new(c.chunk0_addr, c.chunk0_len),
-                    Chunk::new(c.chunk1_addr, c.chunk1_len),
-                )
-            }
-        })
+        self.shared
+            .table
+            .with(|t| match t.burst.window.burst_state {
+                burst_state::ARMED | burst_state::CAPTURING => Chunks::NONE,
+                burst_state::IDLE if t.control.burst.burst_arm == 1 => Chunks::NONE,
+                _ => {
+                    let c = &t.control.tel;
+                    Chunks::two(
+                        Chunk::new(c.tel_chunk0_addr, c.tel_chunk0_len),
+                        Chunk::new(c.tel_chunk1_addr, c.tel_chunk1_len),
+                    )
+                }
+            })
     }
 
     fn send<R: Reply>(reply: &mut R, status: Status<'_>) {

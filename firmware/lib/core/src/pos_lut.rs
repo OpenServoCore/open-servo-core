@@ -877,7 +877,7 @@ mod tests {
             .with_mut(|t| t.control.pos_lut.pos_lut_cmd = cmd::COMMIT);
         sh.pos_lut_after_commit(POS_LUT_CMD, 1);
         let run = sh.data_job_run().expect("posted");
-        sh.data_state_after_commit(crate::regions::calib::addr::motor::RECIP_KE_Q, 2);
+        sh.data_state_after_commit(crate::regions::calib::addr::motor::RECIP_KE_Q610, 2);
         assert!(sh.data_job_publish(run));
         assert_eq!(pos_lut_state(&sh), state::LIVE);
     }

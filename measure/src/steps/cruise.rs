@@ -730,7 +730,7 @@ async fn before<P: Pipe>(rig: &mut Rig<'_, P>, i: &CruiseInputs<'_>) -> Result<B
             g_window_q016: word_of("g_window_q016")?,
             i_kp_q88: word_of("i_kp_q88")?,
             i_ki_q412: word_of("i_ki_q412")?,
-            ke_vpc_q: word_of("ke_vpc_q")?,
+            ke_vpc_q412: word_of("ke_vpc_q412")?,
             r_hat_q12: r_hat,
             j_ff_q88: j_ff,
             fric_fc_counts: fc,
@@ -1615,7 +1615,7 @@ fn result_json(
         "scales": {
             "counts_per_a": r.counts_per_a, "counts_per_a_source": "the servo's nominal sense block, the gather's",
             "g_window_q016": r.g_window_q016, "i_kp_q88": r.i_kp_q88, "i_ki_q412": r.i_ki_q412,
-            "ke_vpc_q": r.ke_vpc_q, "r_hat_q12": r.r_hat_q12, "j_ff_q88": r.j_ff_q88,
+            "ke_vpc_q": r.ke_vpc_q412, "r_hat_q12": r.r_hat_q12, "j_ff_q88": r.j_ff_q88,
             "fric_fc_counts": r.fric_fc_counts, "fric_fv_q016": r.fric_fv_q016,
             "pwm_arr": r.pwm_arr, "tick_hz": r.tick_hz, "bridge_min_ticks": r.bridge_min_ticks,
             "settle_start_ticks": r.settle.start_ticks, "settle_q15": r.settle.q15,

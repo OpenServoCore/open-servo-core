@@ -529,8 +529,8 @@ pub async fn admit<P: Pipe>(
 /// (protocol sec 5.7): a zero Ke, an unset current cap or speed ceiling.
 /// They name the reason; `refused_modes` is the verdict.
 const BELT: [&str; 4] = [
-    "recip_ke_q",
-    "ke_vpc_q",
+    "recip_ke_q610",
+    "ke_vpc_q412",
     "current_limit_counts",
     "speed_ceiling_cps",
 ];

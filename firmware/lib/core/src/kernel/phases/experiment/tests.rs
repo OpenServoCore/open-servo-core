@@ -640,7 +640,7 @@ fn publish_is_the_truth() {
         assert_eq!(
             (
                 e.theta_hat_q16,
-                e.omega_hat_cps,
+                e.omega_hat_q16,
                 e.tau_d_counts,
                 e.i_lim_counts,
                 e.t_winding_cc,

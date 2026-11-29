@@ -33,7 +33,7 @@ use osc_servo_core::regions::control::addr::lifecycle::{
     BUS_DEADMAN_TICKS as DEADMAN, GOAL_POSITION, MODE, TORQUE_ENABLE as TORQUE,
 };
 use osc_servo_core::regions::control::addr::pos_lut::POS_LUT_PAGE as LUT_PAGE;
-use osc_servo_core::regions::control::addr::tel::CHUNK0_ADDR as CHUNK0;
+use osc_servo_core::regions::control::addr::tel::TEL_CHUNK0_ADDR as CHUNK0;
 use serde_json::Value;
 
 fn json(rel: &str) -> Value {
@@ -534,7 +534,7 @@ fn the_step_refuses_before_any_write() {
         .servo_table_mut(0, |t| t.telemetry.common.fault_flags = 0);
 
     let d = descriptor();
-    for name in ["recip_ke_q", "speed_ceiling_cps"] {
+    for name in ["recip_ke_q610", "speed_ceiling_cps"] {
         let f = d.field(name).expect(name);
         let was = block_on(c.read(ID, f.addr, 2)).expect("read");
         block_on(c.write(ID, f.addr, &[0, 0])).expect("unset");
@@ -703,7 +703,7 @@ fn a_checks_still_holds_give_the_still_speed() {
                 _ => 0,
             };
             p.sim_mut().servo_table_mut(0, |t| {
-                t.telemetry.estimates.omega_hat_cps = cps << 16;
+                t.telemetry.estimates.omega_hat_q16 = cps << 16;
                 if n == 9 {
                     t.telemetry.common.fault_flags = 0x10;
                 }

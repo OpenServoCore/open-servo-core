@@ -62,7 +62,7 @@ fn limit_flags(sh: &Shared) -> u8 {
 fn virgin_openloop_run_never_collision_trips() {
     let sh = virgin();
     assert_eq!(
-        sh.table.with(|t| t.config.limits.stall_tau_trip_counts),
+        sh.table.with(|t| t.config.limits.collision_trip_counts),
         STALL_TAU_TRIP_OFF
     );
     let mut k = kernel();
@@ -111,7 +111,7 @@ fn the_dev_v006_boot_seed_is_pinned() {
         assert!(l.drive_polarity);
         assert_eq!((l.stall_omega_max_cps, l.stall_time_ticks), (500, 10_000));
         assert_eq!((l.yield_current_counts, l.stall_release_counts), (277, 100));
-        assert_eq!(l.stall_tau_trip_counts, u16::MAX);
+        assert_eq!(l.collision_trip_counts, u16::MAX);
         assert_eq!((l.oc_trip_counts, l.oc_trip_ticks), (2439, 8));
         assert_eq!(l.thermal_tau_s, 4);
         let th = &c.thermal;
@@ -204,7 +204,12 @@ fn virgin_servo_admits_current_mode_once_both_limits_are_written() {
         sh.table.with_mut(f);
         sh.config_commit_end();
     };
-    let cap = current_counts(500, SENSE.shunt_r_mohm, SENSE.gain_milli, SENSE.vdd_mv);
+    let cap = current_counts(
+        500,
+        SENSE.shunt_r_mohm,
+        SENSE.shunt_gain_milli,
+        SENSE.vdd_mv,
+    );
     commit(&|t| t.config.limits.current_limit_counts = cap);
     run(&mut k, &sh, &mut p, 40);
     assert_ne!(limit_flags(&sh) & FLAG_UNSET, 0, "the cap alone");

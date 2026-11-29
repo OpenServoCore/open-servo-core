@@ -51,18 +51,18 @@ pub mod seed {
     pub const CURRENT_LIMIT_COUNTS: u16 = osc_servo_core::regions::config::current_counts(
         500,
         SENSE.shunt_r_mohm,
-        SENSE.gain_milli,
+        SENSE.shunt_gain_milli,
         SENSE.vdd_mv,
     );
     pub const SPEED_CEILING_CPS: u16 = 1500;
     // The identified motor (an `osc-ident` fit on a 2S rail): nonzero Ke is
     // what lets the closed loops open.
     pub const R_Q12: u16 = 7270;
-    pub const RECIP_KE_Q: u16 = 6957;
+    pub const RECIP_KE_Q610: u16 = 6957;
     pub const B_I_Q313: u16 = 2427;
     pub const FRIC_FC_COUNTS: u16 = 53;
     pub const FRIC_FV_Q016: u16 = 356;
-    pub const KE_VPC_Q: u16 = 603;
+    pub const KE_VPC_Q412: u16 = 603;
     // The winding estimate's rise for the bench MG90 on this board, and
     // the 10K/10K/3950 NTC divider's curve.
     pub const TH_RISE_Q016: u16 = 1044;
@@ -137,8 +137,8 @@ impl Winding {
         t.telemetry_ext.therm.therm_flags = flags;
         let m = t.calib.motor;
         t.telemetry.mode.refused_modes = belt::of(
-            m.recip_ke_q,
-            m.ke_vpc_q,
+            m.recip_ke_q610,
+            m.ke_vpc_q412,
             t.config.limits.current_limit_counts,
             t.config.loop_position.speed_ceiling_cps,
         );
@@ -242,11 +242,11 @@ impl FakePipe {
             t.calib.kinematics.gear_ratio_centi = seed::GEAR_RATIO_CENTI;
             t.calib.gear.gear_class = seed::GEAR_CLASS;
             t.calib.motor.r_q12 = seed::R_Q12;
-            t.calib.motor.recip_ke_q = seed::RECIP_KE_Q;
+            t.calib.motor.recip_ke_q610 = seed::RECIP_KE_Q610;
             t.calib.motor.b_i_q313 = seed::B_I_Q313;
             t.calib.motor.fric_fc_counts = seed::FRIC_FC_COUNTS;
             t.calib.motor.fric_fv_q016 = seed::FRIC_FV_Q016;
-            t.calib.motor.ke_vpc_q = seed::KE_VPC_Q;
+            t.calib.motor.ke_vpc_q412 = seed::KE_VPC_Q412;
             t.config.pos_phys.pos_min_phys_counts = seed::POS_MIN_PHYS_COUNTS;
             t.config.pos_phys.pos_max_phys_counts = seed::POS_MAX_PHYS_COUNTS;
             t.config.pos_soft.pos_min_soft_counts = seed::POS_MIN_SOFT_COUNTS;

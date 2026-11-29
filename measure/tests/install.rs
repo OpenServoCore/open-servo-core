@@ -652,3 +652,64 @@ fn a_record_from_a_stamped_servo_still_restores() {
     ))
     .expect("restores");
 }
+
+/// A set and a record written while the table named four fields as it did
+/// then load as written and land under today's names (`state::RENAMED`).
+#[test]
+fn a_record_of_the_old_names_restores_under_the_new() {
+    let set = record();
+    let raw: serde_json::Value =
+        serde_json::from_str(&text("testdata/mg90-d/constants.json")).expect("json");
+    for (old, new) in [
+        ("recip_ke_q", "recip_ke_q610"),
+        ("ke_vpc_q", "ke_vpc_q412"),
+        ("stall_tau_trip_counts", "collision_trip_counts"),
+    ] {
+        assert!(raw["fields"].get(old).is_some(), "{old}");
+        assert_eq!(set.value(new), Some(&raw["fields"][old]["value"]), "{new}");
+        assert!(set.values().iter().all(|(n, _)| *n != old), "{old}");
+    }
+
+    let (mut c, _) = on_record();
+    let d = descriptor();
+    let mut doc = block_on(state::read(&mut c, ID, &d))
+        .expect("state")
+        .record(&d);
+    let mut held = Vec::new();
+    for (old, new) in state::RENAMED {
+        let fields = doc["fields"].as_object_mut().expect("fields");
+        let v = fields.remove(new).expect(new);
+        fields.insert(old.into(), v.clone());
+        for name in doc["writable"].as_array_mut().expect("writable") {
+            if name == new {
+                *name = json!(old);
+            }
+        }
+        held.push((old, new, v));
+    }
+    let r = Record::parse(&doc.to_string()).expect("the old record reads");
+    let adopted = r.adopted(json!({})).expect("adopted");
+    for (old, new, v) in &held {
+        assert!(adopted.value(old).is_none(), "{old}");
+        assert_eq!(adopted.value(new), Some(v), "{new}");
+        let (addr, _) = field_addr(new);
+        let moved = (v.as_u64().expect("u16") as u16 ^ 1).to_le_bytes();
+        block_on(c.write(ID, addr, &moved)).expect("moved");
+    }
+    block_on(restore(
+        &mut c,
+        ID,
+        &d,
+        &doc.to_string(),
+        json!({}),
+        &mut Vec::new(),
+    ))
+    .expect("restores");
+    for (_, new, v) in &held {
+        assert_eq!(
+            u64::from(read_u16(&mut c, new)),
+            v.as_u64().expect("u16"),
+            "{new}"
+        );
+    }
+}

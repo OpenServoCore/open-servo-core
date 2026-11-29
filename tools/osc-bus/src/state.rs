@@ -318,12 +318,17 @@ mod tests {
             "pos_min_phys_counts",
             "current_limit_counts",
             "raw_min",
-            "recip_ke_q",
+            "recip_ke_q610",
             "rail_drop_mv",
         ] {
             assert!(persisted(d.field(name).unwrap()), "{name}");
         }
-        for name in ["torque_enable", "goal_position", "refused_modes", "words"] {
+        for name in [
+            "torque_enable",
+            "goal_position",
+            "refused_modes",
+            "profile_words",
+        ] {
             assert!(!persisted(d.field(name).unwrap()), "{name}");
         }
     }

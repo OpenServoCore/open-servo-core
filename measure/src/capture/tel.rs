@@ -374,9 +374,9 @@ pub async fn stream_with<P: Pipe>(
 }
 
 /// The arm's address and bytes: the chunks of `layout` and the count, one
-/// 10 B run from `chunk0_addr`.
+/// 10 B run from `tel_chunk0_addr`.
 fn arm(d: &Descriptor, layout: Layout, rows: u16) -> Result<(u16, Vec<u8>), Error> {
-    let chunk0 = field(d, "chunk0_addr")?.addr;
+    let chunk0 = field(d, "tel_chunk0_addr")?.addr;
     if chunk0 + 4 * tel::CHUNKS_MAX as u16 != field(d, "tel_count")?.addr {
         return Err(Error::Descriptor(
             "tel_count does not follow the chunks".into(),

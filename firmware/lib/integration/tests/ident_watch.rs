@@ -12,7 +12,7 @@ use osc_protocol::tel::{Chunk, Chunks, StreamFrame};
 use osc_protocol::wire::{Opcode, ResultCode};
 use osc_servo_core::BaudRate;
 use osc_servo_core::budget::Frame;
-use osc_servo_core::regions::control::addr::tel::CHUNK0_ADDR;
+use osc_servo_core::regions::control::addr::tel::TEL_CHUNK0_ADDR;
 use osc_servo_core::regions::telemetry::addr::tick::{DUTY_TICKS, POS, VDIFF_COUNTS};
 use rstest::rstest;
 
@@ -37,7 +37,7 @@ fn watch(baud: BaudRate, motion: Motion, rows: u16, k: u64) -> (usize, u16) {
     sim.set_handler_cost(s, HandlerCost::at_budget(Frame::Write));
     let lane = KernelLane::at_budget(KernelLevel::AboveBus, motion);
     sim.set_kernel_lane(s, lane, start + 4_000 + 3 * rows as u64 * 50);
-    let mut p = CHUNK0_ADDR.to_le_bytes().to_vec();
+    let mut p = TEL_CHUNK0_ADDR.to_le_bytes().to_vec();
     p.extend_from_slice(&WATCH.to_le_bytes());
     p.extend_from_slice(&rows.to_le_bytes());
     sim.host_send_at(start, &instruction(ID, Opcode::Write, 0, &p));

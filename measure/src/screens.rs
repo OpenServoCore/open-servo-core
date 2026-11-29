@@ -7,7 +7,7 @@
 //! under the stall speed on every MEDIUM period, so the bound has to sit
 //! over the speed the observer reads with the loop driving a shaft that
 //! does not move: [`still_speed_cps`], the largest |omega_hat| over the
-//! rows of the still holds. The rows carry `omega_hat_cps` as the servo
+//! rows of the still holds. The rows carry `omega_hat_q16` as the servo
 //! streams it, raw csQ16. A wide-code hold is not a still hold: the pot
 //! flips across the skipped span there, and the observer's speed with it.
 //! Each hold is read from [`STILL_SKIP_TICKS`] past its first row: a burst
@@ -34,7 +34,7 @@ use crate::rules::units::FAST_TICKS_PER_MEDIUM;
 pub const SCREEN_RUN: usize = 4;
 
 const DECIM_MED: usize = FAST_TICKS_PER_MEDIUM as usize;
-/// The raw csQ16 of `omega_hat_cps` over count/s.
+/// The raw csQ16 of `omega_hat_q16` over count/s.
 const Q16: f64 = 65536.0;
 const FAST_HZ: u64 = 20_000;
 /// The opening of a still hold the still speed skips, ms, and in FAST
@@ -52,7 +52,7 @@ pub fn still_speed_cps(holds: &[&[TelFrame]]) -> Option<f64> {
             let first = h.iter().map(|f| f.tick).min().unwrap_or(0);
             h.iter()
                 .filter(move |f| f.tick - first >= STILL_SKIP_TICKS)
-                .filter_map(|f| f.omega_hat_cps)
+                .filter_map(|f| f.omega_hat_q16)
         })
         .map(|w| (w as i64).unsigned_abs())
         .max()
@@ -333,7 +333,7 @@ mod tests {
             .enumerate()
             .map(|(k, w)| TelFrame {
                 tick: from + k as u64,
-                omega_hat_cps: Some(w),
+                omega_hat_q16: Some(w),
                 ..TelFrame::default()
             })
             .collect()
@@ -387,7 +387,7 @@ mod tests {
     fn a_hold_with_no_speed_read_gives_none() {
         let mut r = loop_rows(&[1.0; OPENING + 1], 0);
         for f in &mut r {
-            f.omega_hat_cps = None;
+            f.omega_hat_q16 = None;
         }
         assert_eq!(still_speed_cps(&[&r]), None);
         // a hold no longer than its opening has no row read

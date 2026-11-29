@@ -103,8 +103,8 @@ impl Medium {
     #[inline(always)]
     fn inject(&mut self, lp: &ConfigLoopPosition) {
         let inj = self.ctl.inject;
-        let n = inj.inject_half_periods.min(INJECT_HALF_PERIODS_MAX) as i32;
-        let a = inj.inject_accel_q88.min(INJECT_ACCEL_MAX_Q88) as i32;
+        let n = inj.bench_inject_half_periods.min(INJECT_HALF_PERIODS_MAX) as i32;
+        let a = inj.bench_inject_accel_q88.min(INJECT_ACCEL_MAX_Q88) as i32;
         let p = self.inj_p as i32 + 1;
         let p = if p >= n + n { 0 } else { p };
         self.inj_p = p as u16;

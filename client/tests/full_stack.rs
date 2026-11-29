@@ -38,7 +38,7 @@ use osc_servo_core::regions::config::addr::limits::{CURRENT_LIMIT_COUNTS, THERMA
 use osc_servo_core::regions::config::addr::loop_position::{SPEED_CEILING_CPS, VELOCITY_LIMIT_CPS};
 use osc_servo_core::regions::config::addr::pos_soft::POS_MAX_SOFT_COUNTS;
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_VELOCITY;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::estimates::{
     I_LIM_COUNTS, T_WINDING_CC, VBUS_COUNTS,
 };
@@ -1497,11 +1497,11 @@ fn virgin_servo_commit_sequence_reads_unsaved_until_save() {
     // ident write: the identified set
     for (name, v) in [
         ("r_q12", seed::R_Q12),
-        ("recip_ke_q", seed::RECIP_KE_Q),
+        ("recip_ke_q610", seed::RECIP_KE_Q610),
         ("b_i_q313", seed::B_I_Q313),
         ("fric_fc_counts", seed::FRIC_FC_COUNTS),
         ("fric_fv_q016", seed::FRIC_FV_Q016),
-        ("ke_vpc_q", seed::KE_VPC_Q),
+        ("ke_vpc_q412", seed::KE_VPC_Q412),
         ("v_kp_q88", 543),
         ("p_kp_q88", 40212),
     ] {
@@ -1955,7 +1955,7 @@ mod wire {
 // --- TEL stream (burst carrier) ---
 
 // One write arms a burst: the chunks sit right ahead of the count.
-const _: () = assert!(TEL_COUNT == CHUNK0_ADDR + 8);
+const _: () = assert!(TEL_COUNT == TEL_CHUNK0_ADDR + 8);
 
 /// Duty, trough, held current and differential.
 const IDENT: Chunks = Chunks::one(TICK, 8);
@@ -1967,7 +1967,7 @@ fn tel_fleet() -> Client<FakePipe> {
 }
 
 fn write_chunks(c: &mut Client<FakePipe>, chunks: Chunks) {
-    c.write(Id::new(5), CHUNK0_ADDR, &chunks.to_le_bytes())
+    c.write(Id::new(5), TEL_CHUNK0_ADDR, &chunks.to_le_bytes())
         .expect("chunks");
 }
 
@@ -2004,7 +2004,7 @@ fn tel_stream_collects_ack_frames_and_last() {
     // The line frees after LAST: an ordinary read still answers, the
     // chunks as written and the count back at 0.
     let got = c
-        .read(Id::new(5), CHUNK0_ADDR, 10)
+        .read(Id::new(5), TEL_CHUNK0_ADDR, 10)
         .expect("read after burst");
     assert_eq!(got[..8], IDENT.to_le_bytes());
     assert_eq!(got[8..], [0, 0], "the servo zeroes tel_count after LAST");
@@ -2101,7 +2101,7 @@ fn tel_stream_hold_commit_broadcast_carrier() {
     let mut c = tel_fleet();
     let mut arm = IDENT.to_le_bytes().to_vec();
     arm.extend_from_slice(&24u16.to_le_bytes());
-    c.write_hold(Id::new(5), CHUNK0_ADDR, &arm)
+    c.write_hold(Id::new(5), TEL_CHUNK0_ADDR, &arm)
         .expect("hold the arm");
     let inst = Inst::instruction(Opcode::Commit, 0);
     let reply = c

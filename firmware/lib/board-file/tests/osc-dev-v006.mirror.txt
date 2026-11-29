@@ -1,9 +1,9 @@
 /// The board's sense chain, as CALIB publishes it.
 pub const DEV_V006_SENSE: ::osc_servo_core::CalibSense = ::osc_servo_core::CalibSense {
     shunt_r_mohm: 60, // board.toml:32 calibration.shunt_r_mohm
-    gain_milli: 14884, // board.toml:17 wiring.current_sense.gain_milli
-    vmotor_div_top: 6400, // board.toml:72 calibration.vmotor_divider.top_ohm
-    vmotor_div_bot: 1600, // board.toml:72 calibration.vmotor_divider.bot_ohm
+    shunt_gain_milli: 14884, // board.toml:17 wiring.current_sense.gain_milli
+    vmotor_div_top_ohm: 6400, // board.toml:72 calibration.vmotor_divider.top_ohm
+    vmotor_div_bot_ohm: 1600, // board.toml:72 calibration.vmotor_divider.bot_ohm
     vdd_mv: 3300, // board.toml:44 calibration.vdd_mv
     tick_hz: ::osc_servo_core::kernel::TICK_HZ as u16,
     i_window_min_ticks: 64, // board.toml:58 calibration.i_window_min_ticks
@@ -90,10 +90,10 @@ pub const DEV_V006_DEFAULTS: ::osc_servo_core::ConfigDefaults = ::osc_servo_core
 // The image's value rules on the same board (`BoardConfig::assert_valid`).
 const _: () = DEV_V006_PROTECTION.assert_valid(
     DEV_V006_SENSE.shunt_r_mohm,
-    DEV_V006_SENSE.gain_milli,
+    DEV_V006_SENSE.shunt_gain_milli,
     DEV_V006_SENSE.vdd_mv,
-    DEV_V006_SENSE.vmotor_div_top as u32,
-    DEV_V006_SENSE.vmotor_div_bot as u32,
+    DEV_V006_SENSE.vmotor_div_top_ohm as u32,
+    DEV_V006_SENSE.vmotor_div_bot_ohm as u32,
 );
 const _: () = ::osc_servo_core::regions::config::assert_rail_floor(
     DEV_V006_RAIL_FLOOR_MV,

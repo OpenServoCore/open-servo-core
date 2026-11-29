@@ -80,7 +80,7 @@ pub fn set_of_record(t: &mut ControlTable) {
     c.limits.stall_omega_max_cps = 500;
     c.limits.yield_current_counts = 284;
     c.limits.stall_release_counts = 102;
-    c.limits.stall_tau_trip_counts = 65535;
+    c.limits.collision_trip_counts = 65535;
     c.limits.oc_trip_counts = 2497;
     c.limits.oc_trip_ticks = 8;
     c.limits.openloop_zero_brake = false;
@@ -97,11 +97,11 @@ pub fn set_of_record(t: &mut ControlTable) {
     c.fusion.l3_q88 = 84;
     let cal = &mut t.calib;
     cal.motor.r_q12 = 3725;
-    cal.motor.recip_ke_q = 13315;
+    cal.motor.recip_ke_q610 = 13315;
     cal.motor.b_i_q313 = 2434;
     cal.motor.fric_fc_counts = 43;
     cal.motor.fric_fv_q016 = 947;
-    cal.motor.ke_vpc_q = 315;
+    cal.motor.ke_vpc_q412 = 315;
     cal.motor.r_brush_q12 = 1093;
     cal.motor.brush_cps = 2540;
     cal.motor.g_window_q016 = 1178;
@@ -142,7 +142,7 @@ pub fn motor() -> Motor {
     Motor {
         vbus: VBUS as f64,
         r,
-        ke: m.ke_vpc_q as f64 / 4096.0,
+        ke: m.ke_vpc_q412 as f64 / 4096.0,
         b: m.b_i_q313 as f64 / 8192.0 / DECIM_MED as f64,
         fc: DRAG_FC,
         fv: DRAG_FV,

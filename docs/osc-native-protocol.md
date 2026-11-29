@@ -716,13 +716,13 @@ A row is a copy of the control table: up to two chunks of it, each a
 run of table bytes at its own layout, copied whole once per control
 tick. Five CONTROL registers arm a burst (osc-servo):
 
-| addr  | name          | width | access | notes                                              |
-| ----- | ------------- | ----- | ------ | -------------------------------------------------- |
-| 0x1E2 | `chunk0_addr` | u16   | RW     | table byte address, even, under 1024               |
-| 0x1E4 | `chunk0_len`  | u16   | RW     | bytes, even, at most 12                            |
-| 0x1E6 | `chunk1_addr` | u16   | RW     | as chunk 0                                         |
-| 0x1E8 | `chunk1_len`  | u16   | RW     | 0 = one chunk                                      |
-| 0x1EA | `tel_count`   | u16   | RW     | a committed nonzero write streams that many rows   |
+| addr  | name              | width | access | notes                                              |
+| ----- | ----------------- | ----- | ------ | -------------------------------------------------- |
+| 0x1E2 | `tel_chunk0_addr` | u16   | RW     | table byte address, even, under 1024               |
+| 0x1E4 | `tel_chunk0_len`  | u16   | RW     | bytes, even, at most 12                            |
+| 0x1E6 | `tel_chunk1_addr` | u16   | RW     | as chunk 0                                         |
+| 0x1E8 | `tel_chunk1_len`  | u16   | RW     | 0 = one chunk                                      |
+| 0x1EA | `tel_count`       | u16   | RW     | a committed nonzero write streams that many rows   |
 
 The chunks sit right ahead of the count, so one 10 B WRITE at `0x1E2`
 sets the row and arms. The arm admits a row of at most
@@ -843,11 +843,11 @@ under a loaded bus dead-man (sec 5.8), for a host that reads the speed
 and position loops' margins. Two CONTROL fields set it and one TELEMETRY-EXT field publishes
 the reference it lands on:
 
-| addr  | name                  | width | access | notes                                                                                 |
-| ----- | --------------------- | ----- | ------ | ------------------------------------------------------------------------------------- |
-| 0x1EC | `inject_accel_q88`    | u16   | RW     | the triangle's slope, Q8.8 c/s per medium period (the unit of `accel_limit_q88`), read at most 0x7FFF; 0 off |
-| 0x1EE | `inject_half_periods` | u16   | RW     | its half-period N in medium periods, read at most 512; 0 off                          |
-| 0x3D4 | `omega_ref_cps`       | i32   | RO     | the velocity loop's reference, raw csQ16 as `omega_hat_cps`; 0 on the production and experiment images |
+| addr  | name                        | width | access | notes                                                                                 |
+| ----- | --------------------------- | ----- | ------ | ------------------------------------------------------------------------------------- |
+| 0x1EC | `bench_inject_accel_q88`    | u16   | RW     | the triangle's slope, Q8.8 c/s per medium period (the unit of `accel_limit_q88`), read at most 0x7FFF; 0 off |
+| 0x1EE | `bench_inject_half_periods` | u16   | RW     | its half-period N in medium periods, read at most 512; 0 off                          |
+| 0x3D4 | `bench_omega_ref_q16`       | i32   | RO     | the velocity loop's reference, raw csQ16 as `omega_hat_q16`; 0 on the production and experiment images |
 
 The triangle's peak is slope x N / 2 and its frequency 1000 / N Hz, at
 most 1 kHz (Nyquist of the 2 kHz medium rate), at least 1.95 Hz. The sum
@@ -859,12 +859,12 @@ clears them: a host zeroes both before it drives and when it is done. The
 production and experiment images accept both and ignore them.
 
 The margin row is 12 B in two chunks: `0x258` 8 B (`theta_hat_q16` and
-`omega_hat_cps`) and `0x3D4` 4 B (`omega_ref_cps`). All three are written
+`omega_hat_q16`) and `0x3D4` 4 B (`bench_omega_ref_q16`). All three are written
 at the same medium-period publish, so every row holds one period's
 triple, and one row a period at a fixed offset of the unwrapped `tick`
 is the period's sample. With U, W and TH the fundamentals at the
-triangle's frequency over whole cycles of `omega_ref_cps`,
-`omega_hat_cps` and `theta_hat_q16` (TH through the period difference,
+triangle's frequency over whole cycles of `bench_omega_ref_q16`,
+`omega_hat_q16` and `theta_hat_q16` (TH through the period difference,
 which removes the cruise's ramp), the speed loop's gain is W / (U - W)
 and the position loop's `kp` x TH / U, `kp` CONFIG `p_kp_q88` / 256.
 
@@ -962,8 +962,8 @@ blinks at 1 Hz while Position is refused: the servo needs an
 identification.
 
 Only the physics belt refuses a mode, on the constants a loop would run
-on; the kernel never reads the store bits. A zero Ke (`recip_ke_q == 0` or
-`ke_vpc_q == 0`) refuses Velocity and Position: the back-EMF boxcar
+on; the kernel never reads the store bits. A zero Ke (`recip_ke_q610 == 0` or
+`ke_vpc_q412 == 0`) refuses Velocity and Position: the back-EMF boxcar
 yields nothing on it and the current loop decouples nothing. A limit
 unset (below) refuses Current, Velocity and Position, which have nothing
 to clamp against. The belt refuses a zero meaning "not identified",
@@ -984,7 +984,7 @@ written, volatile and unsaved, every mode runs (DES
 reaches the kernel whole, at one tick near the end of a medium period,
 within a medium period (0.5 ms) of the commit, or a period later when
 that tick lands inside the next commit. If that write leaves
-`recip_ke_q == 0` or `ke_vpc_q == 0` under a running Velocity or
+`recip_ke_q610 == 0` or `ke_vpc_q412 == 0` under a running Velocity or
 Position loop, or a limit unset (below) under any running closed loop,
 the same fault latches at the next medium tick and the drive stops.
 Until then the loop keeps running on the Ke and the limits it had, so
@@ -1259,7 +1259,7 @@ the command back, and the duty under which the shunt reads nothing.
 Like sec 5.7 these are model facts in model-specific space, and the
 descriptor carries the addresses.
 
-**STAT flash.** `stat_flash_ticks` (u16, RW, `0x194` in CONTROL) is the
+**STAT flash.** `bench_lamp_ticks` (u16, RW, `0x194` in CONTROL) is the
 bench clapper: a committed nonzero write lights the STAT lamp for that
 many control ticks (20 kHz, so 2000 is 100 ms and 65535 about 3.3 s), above
 the fault and setup lamp rules, after which the field reads 0 again. The
@@ -1391,7 +1391,7 @@ margin (DES `velocity_mode_clamps_its_goal_at_the_ceiling`,
 `a_held_shaft_is_asked_over_the_move_speed_up_to_the_ceiling`).
 
 Current mode reads the ceiling as a fold of its current band: the side
-along the motion is at most `(speed_ceiling_cps - |omega_hat_cps|) x
+along the motion is at most `(speed_ceiling_cps - |omega_hat_q16|) x
 v_kp_q88 / 256` counts, the velocity loop's own gain on the speed short
 of the ceiling, and 0 at and over it; the other side keeps the band.
 Near the ceiling `goal_current` is cut back, the shaft settles a little
@@ -1539,8 +1539,8 @@ the kernel (control-theory "The Winding Estimate"; pins
 of `r_q12`) is the spinning brushes' resistance to a change in current
 beyond the winding's, as the back-EMF speed estimate reads it, and
 `brush_cps` (u16, RW, `0x08E`, counts per second of the linearized
-count, the unit of `omega_hat_cps`) is the speed it was identified at.
-Both sit behind `ke_vpc_q` in the motor block, and both read 0 at the
+count, the unit of `omega_hat_q16`) is the speed it was identified at.
+Both sit behind `ke_vpc_q412` in the motor block, and both read 0 at the
 seed and after FACTORY. The
 estimate subtracts `r_brush_q12` times the current's swing about its
 slow average, the swing bounded at 40 mA, weighted by the speed: 0 at
@@ -1586,23 +1586,23 @@ err low. A value past that bound is not refused at the write, as the
 table's write rules compare a field with a bound or one other field,
 never a product (unit `the_take_fences_the_conductance_by_the_winding`).
 
-**Shunt burst.** The high-rate shunt capture (`arm` at `0x198` in
-CONTROL, with `duty_q15` at `0x196` and `chans` at `0x19A`; read back
-from the BURST section) steps the bridge to `duty_q15` halfway through
+**Shunt burst.** The high-rate shunt capture (`burst_arm` at `0x198` in
+CONTROL, with `burst_duty_q15` at `0x196` and `burst_chans` at `0x19A`; read back
+from the BURST section) steps the bridge to `burst_duty_q15` halfway through
 a window of about 1.04 ms in which the kernel does not tick: no
 limiter, stall timer or endstop acts on the step. The step drives for
 the half window, about 0.52 ms, and the first kernel tick after the
-window replaces it. `duty_q15` is logical, like an OpenLoop duty: under
+window replaces it. `burst_duty_q15` is logical, like an OpenLoop duty: under
 `drive_polarity` 0 the servo negates it at the bridge, so a step drives
 the same way as the hold before it, and it drives the A terminal high
 when its sign is positive under `drive_polarity` 1 or negative under 0
 (unit `burst_step_follows_the_drive_polarity`). What bounds a burst is
-its arm. `arm` 1 is refused
+its arm. `burst_arm` 1 is refused
 unless all of these hold at the kernel tick that sees it:
 
 - torque on, mode OpenLoop, no TEL burst armed or streaming
   (`tel_count` 0: the servo zeroes it when a burst ends, sec 5.6), no
-  fault latched, and `chans` setting only defined bits;
+  fault latched, and `burst_chans` setting only defined bits;
 - the applied volts are at most 3.2 V: `(|duty_q15| x vbus_counts) >>
   15` at most the board's cap in vcounts, 794 on osc-dev-v006. That
   is a step of at most 13284 (40.5%) on a 7.9 V rail (`vbus_counts`
@@ -1617,9 +1617,9 @@ unless all of these hold at the kernel tick that sees it:
   `stall_permit` request byte alone does not count). The experiment
   image, with no table, judges the raw `pos`.
 
-A refused arm drives nothing and publishes BURST `state` (`0x2C1`) 4,
+A refused arm drives nothing and publishes `burst_state` (`0x2C1`) 4,
 `REJECTED` (0 idle, 1 armed, 2 capturing, 3 done); it stays there until
-the host writes `arm` 0, and it starts no spacing. The most a host can
+the host writes `burst_arm` 0, and it starts no spacing. The most a host can
 cause, dead or buggy, is one pulse of at most 3.2 V for about half a
 millisecond every 100 ms inside the soft limits (control-theory "Open
 Loop Under the Same Band"; unit `burst_over_the_volts_cap_is_rejected`,
@@ -1630,14 +1630,14 @@ Loop Under the Same Band"; unit `burst_over_the_volts_cap_is_rejected`,
 `burst_at_the_cap_still_arms`).
 
 The capture is 960 raw codes, one conversion every 1.083 us, frame
-after frame. `chans` bit 0 adds the A terminal tap, bit 1 the B tap and
+after frame. `burst_chans` bit 0 adds the A terminal tap, bit 1 the B tap and
 bit 2 the rail tap, in that order behind the shunt in slot 0; bit 3,
 `INTERLEAVE`, puts another shunt slot ahead of every extra after the
-first. Mask 3 is shunt, A, B: `frame_len` 3, the shunt every 3.25 us.
-Mask 11 is shunt, A, shunt, B: `frame_len` 4, the shunt every 2.17 us and
-each tap every 4.33 us. The BURST header echoes `chans_echo` and
-`frame_len` for the whole capture, and a host reads the layout from them;
-`step_index` counts raw codes, not frames (unit
+first. Mask 3 is shunt, A, B: `burst_frame_len` 3, the shunt every 3.25 us.
+Mask 11 is shunt, A, shunt, B: `burst_frame_len` 4, the shunt every 2.17 us and
+each tap every 4.33 us. The BURST header echoes `burst_chans_echo` and
+`burst_frame_len` for the whole capture, and a host reads the layout from them;
+`burst_step_index` counts raw codes, not frames (unit
 `burst_frame_follows_the_mask`).
 
 **Around a drive.** What `osc-ident`'s drives (the `measure` crate) do
@@ -1672,7 +1672,7 @@ it):
   does. MGMT, PING, the WRITE or COMMIT that carries a TEL burst, and a
   write over `id` or `baud_rate_idx`, which the servo applies after its
   reply, go once only.
-- A shunt burst arms, then polls BURST `state`: 3 `DONE` walks the eight
+- A shunt burst arms, then polls `burst_state`: 3 `DONE` walks the eight
   pages, 4 `REJECTED` is a refused arm. `REJECTED` does not say which
   rule refused it, so the host treats it as a failure, and a rejected or
   wedged arm is released before the error goes up, so it never holds

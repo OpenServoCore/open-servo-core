@@ -95,7 +95,7 @@ mod tests {
     const ID: Id = Id::new(1);
     const OSC_EXCHANGE: u8 = 0x20;
     const CONTROL: u16 = osc_servo_core::regions::CONTROL_BASE_ADDR;
-    const CHUNK0: u16 = osc_servo_core::regions::control::addr::tel::CHUNK0_ADDR;
+    const CHUNK0: u16 = osc_servo_core::regions::control::addr::tel::TEL_CHUNK0_ADDR;
     /// A raw pot near the middle of the set of record's soft range.
     const MID_POT: u16 = 1964;
 

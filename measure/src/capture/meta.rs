@@ -17,22 +17,25 @@ use super::tel::{Burst, Line};
 use crate::sink::{Sink, SinkError};
 use crate::state::State;
 
-/// The sense block a capture's counts convert through, read off the servo.
-pub const SENSE: [&str; 14] = [
-    "shunt_r_mohm",
-    "gain_milli",
-    "vmotor_div_top",
-    "vmotor_div_bot",
-    "vdd_mv",
-    "vbus_div_top_ohm",
-    "vbus_div_bot_ohm",
-    "ntc_pullup_ohm",
-    "ntc_r25_ohm",
-    "ntc_beta",
-    "vmotor_bias_nom_counts",
-    "rail_drop_mv",
-    "vmotor_bias_top_ohm",
-    "vmotor_bias_bot_ohm",
+/// The sense block a capture's counts convert through, read off the servo,
+/// as (field, meta key). The keys are the capture format's and keep the
+/// fields' earlier names (`gain_milli`, `vmotor_div_top`, `vmotor_div_bot`):
+/// every recorded meta and oscnb's `check_meta` read them.
+pub const SENSE: [(&str, &str); 14] = [
+    ("shunt_r_mohm", "shunt_r_mohm"),
+    ("shunt_gain_milli", "gain_milli"),
+    ("vmotor_div_top_ohm", "vmotor_div_top"),
+    ("vmotor_div_bot_ohm", "vmotor_div_bot"),
+    ("vdd_mv", "vdd_mv"),
+    ("vbus_div_top_ohm", "vbus_div_top_ohm"),
+    ("vbus_div_bot_ohm", "vbus_div_bot_ohm"),
+    ("ntc_pullup_ohm", "ntc_pullup_ohm"),
+    ("ntc_r25_ohm", "ntc_r25_ohm"),
+    ("ntc_beta", "ntc_beta"),
+    ("vmotor_bias_nom_counts", "vmotor_bias_nom_counts"),
+    ("rail_drop_mv", "rail_drop_mv"),
+    ("vmotor_bias_top_ohm", "vmotor_bias_top_ohm"),
+    ("vmotor_bias_bot_ohm", "vmotor_bias_bot_ohm"),
 ];
 
 /// The board facts block (protocol sec 5.5), so a capture names the image
@@ -60,7 +63,7 @@ pub const BOARD: [&str; 15] = [
 /// sense constants and its board facts; and the image.
 pub fn servo(state: &State, d: &Descriptor, line: &Line) -> Map<String, Value> {
     let num = |name: &str| d.field(name).map_or(Value::Null, |f| state.text(f));
-    let sense: Map<String, Value> = SENSE.iter().map(|n| (n.to_string(), num(n))).collect();
+    let sense: Map<String, Value> = SENSE.iter().map(|(f, k)| (k.to_string(), num(f))).collect();
     let board: Map<String, Value> = BOARD
         .iter()
         .map(|n| {

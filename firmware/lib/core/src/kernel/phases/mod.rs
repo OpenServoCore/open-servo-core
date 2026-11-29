@@ -155,7 +155,7 @@ pub(in crate::kernel) struct Medium {
     #[cfg(feature = "loop-margin")]
     inj_on: bool,
     /// The stimulus's phase, medium periods into its cycle of
-    /// `2 x inject_half_periods`.
+    /// `2 x bench_inject_half_periods`.
     #[cfg(feature = "loop-margin")]
     inj_p: u16,
     te_prev: bool,

@@ -138,7 +138,7 @@ pub struct TelemetryEstimates {
     /// unshifted: the pot observer's omega plus the back-EMF boxcar's
     /// fast part (`estimator::OmegaBlend`).
     #[ct_field(access = ro)]
-    pub omega_hat_cps: i32,
+    pub omega_hat_q16: i32,
     /// Disturbance-torque estimate, current counts.
     #[ct_field(access = ro)]
     pub tau_d_counts: i16,

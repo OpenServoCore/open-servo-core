@@ -18,7 +18,7 @@ use osc_servo_core::budget::{
 };
 use osc_servo_core::kernel::{self, DECIM_SLOW, TICK_HZ, phase};
 use osc_servo_core::regions::control::addr::lifecycle::GOAL_POSITION;
-use osc_servo_core::regions::control::addr::tel::{CHUNK0_ADDR, TEL_COUNT};
+use osc_servo_core::regions::control::addr::tel::{TEL_CHUNK0_ADDR, TEL_COUNT};
 use osc_servo_core::regions::telemetry::addr::tick::DUTY_TICKS;
 use osc_servo_core::tel::Chunks;
 
@@ -66,7 +66,7 @@ fn burst_sim(lane: KernelLane, cost: HandlerCost) -> (usize, Sim, usize) {
     let s = sim.add_servo(ID);
     sim.set_handler_cost(s, cost);
     sim.set_kernel_lane(s, lane, START_US + 3 * BURST_ROWS as u64 * 50);
-    let a = CHUNK0_ADDR.to_le_bytes();
+    let a = TEL_CHUNK0_ADDR.to_le_bytes();
     let mut p = vec![a[0], a[1]];
     p.extend_from_slice(&SIX.to_le_bytes());
     sim.host_send_at(START_US, &instruction(ID, Opcode::Write, 0, &p));

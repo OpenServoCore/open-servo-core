@@ -201,7 +201,7 @@ pub struct ConfigLimits {
     pub stall_release_counts: u16,
     /// Collision trip: |tau_d| above this is model-unexplained torque;
     /// `u16::MAX` trips nothing.
-    pub stall_tau_trip_counts: u16,
+    pub collision_trip_counts: u16,
     pub oc_trip_counts: u16,
     pub oc_trip_ticks: u8,
     /// true = Brake at zero commanded duty in OpenLoop (default coast).
@@ -420,10 +420,10 @@ impl ProtectionSeed {
         Self::from_chain(
             p,
             sense.shunt_r_mohm,
-            sense.gain_milli,
+            sense.shunt_gain_milli,
             sense.vdd_mv,
-            sense.vmotor_div_top as u32,
-            sense.vmotor_div_bot as u32,
+            sense.vmotor_div_top_ohm as u32,
+            sense.vmotor_div_bot_ohm as u32,
         )
     }
 }

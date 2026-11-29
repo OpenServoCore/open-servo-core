@@ -137,9 +137,9 @@ const _: () =
 fn calib_sense(wiring: &BoardWiring, cal: &Calibration) -> CalibSense {
     CalibSense {
         shunt_r_mohm: cal.shunt_r_mohm,
-        gain_milli: wiring.current_sense.gain_milli,
-        vmotor_div_top: cal.vmotor_divider.top_ohm.min(u16::MAX as u32) as u16,
-        vmotor_div_bot: cal.vmotor_divider.bot_ohm.min(u16::MAX as u32) as u16,
+        shunt_gain_milli: wiring.current_sense.gain_milli,
+        vmotor_div_top_ohm: cal.vmotor_divider.top_ohm.min(u16::MAX as u32) as u16,
+        vmotor_div_bot_ohm: cal.vmotor_divider.bot_ohm.min(u16::MAX as u32) as u16,
         vdd_mv: cal.vdd_mv,
         tick_hz: chip::MOTOR_PWM_FREQ_HZ as u16,
         i_window_min_ticks: cal.i_window_min_ticks,

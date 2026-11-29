@@ -54,7 +54,7 @@ pub struct Reading {
     pub i_kp_q88: u16,
     pub i_ki_q412: u16,
     /// Tap counts per count/s, Q4.12.
-    pub ke_vpc_q: u16,
+    pub ke_vpc_q412: u16,
     /// The winding resistance the loop ran on at the step's start, Q4.12.
     pub r_hat_q12: u16,
     /// `j_ff_q88`, ccounts per (count/s per MEDIUM tick), Q8.8.
@@ -210,7 +210,7 @@ pub fn replay(leg: &Leg, r: &Reading) -> Result<Replay, String> {
             ) as f64;
         }
     }
-    let u_ff = r.ke_vpc_q as f64 / 4096.0 * leg.goal_cps;
+    let u_ff = r.ke_vpc_q412 as f64 / 4096.0 * leg.goal_cps;
     let mut i_ref = vec![f64::NAN; n];
     let mut integ = 0.0;
     for k in 0..n.saturating_sub(1) {
@@ -644,7 +644,7 @@ mod tests {
             g_window_q016: 1178,
             i_kp_q88: 289,
             i_ki_q412: 1176,
-            ke_vpc_q: 315,
+            ke_vpc_q412: 315,
             r_hat_q12: 3676,
             j_ff_q88: 862.0,
             fric_fc_counts: 43.0,

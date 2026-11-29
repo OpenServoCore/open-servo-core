@@ -247,7 +247,7 @@ impl Pipe for Bus {
                     if a == addr("goal_velocity") && payload.len() == 6 && i.hold() {
                         self.goal_speed = Some(word() as f64);
                     }
-                    if a == addr("chunk0_addr") && payload.len() >= 12 {
+                    if a == addr("tel_chunk0_addr") && payload.len() >= 12 {
                         self.arms += 1;
                         (self.hook)(self.arms, &mut self.inner, &mut self.knobs);
                         let rows = u16::from_le_bytes([payload[10], payload[11]]);
@@ -541,7 +541,7 @@ fn every_speed_cruises_and_the_step_is_accepted() {
         "the legs and the stops"
     );
     for k in &held {
-        assert!(matches!(&l[k + 1], Ev::Write(a, _, true) if *a == addr("chunk0_addr")));
+        assert!(matches!(&l[k + 1], Ev::Write(a, _, true) if *a == addr("tel_chunk0_addr")));
         assert_eq!(l[k + 2], Ev::Commit);
     }
     let goals: Vec<i32> = held
@@ -669,10 +669,10 @@ fn the_step_refuses_before_any_write() {
 
     // the plant unset: the belt refuses
     let d = descriptor();
-    let ke = d.field("recip_ke_q").expect("recip_ke_q");
+    let ke = d.field("recip_ke_q610").expect("recip_ke_q610");
     let ke_was = block_on(c.read(ID, ke.addr, 2)).expect("read");
     block_on(c.write(ID, ke.addr, &[0, 0])).expect("Ke unset");
-    refused(&mut c, &log, "recip_ke_q 0, unset");
+    refused(&mut c, &log, "recip_ke_q610 0, unset");
     block_on(c.write(ID, ke.addr, &ke_was)).expect("put back");
 
     let lin = c.pipe_mut().lin.clone().expect("lin");

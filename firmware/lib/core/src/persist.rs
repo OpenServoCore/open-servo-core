@@ -556,7 +556,7 @@ mod tests {
             }
         );
         assert_eq!(table.with(|t| t.config.common.id), 8);
-        assert_eq!(table.with(|t| t.profile.slots.words[0]), 0x00AA);
+        assert_eq!(table.with(|t| t.profile.slots.profile_words[0]), 0x00AA);
     }
 
     #[test]
@@ -793,9 +793,9 @@ mod tests {
         table.seed_calib_sense(
             &crate::regions::calib::CalibSense {
                 shunt_r_mohm: 0,
-                gain_milli: 0,
-                vmotor_div_top: 0,
-                vmotor_div_bot: 0,
+                shunt_gain_milli: 0,
+                vmotor_div_top_ohm: 0,
+                vmotor_div_bot_ohm: 0,
                 vdd_mv: 0,
                 tick_hz: 20000,
                 i_window_min_ticks: 0,
