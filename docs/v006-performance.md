@@ -52,7 +52,7 @@ The board app builds with `-C llvm-args=-align-all-nofallthru-blocks=2` (the `os
 - The attribute needs `#![feature(fn_align)]`, which the crates holding hot code enable (`osc-servo-core`, the drivers, the control table, the protocol, `osc-servo-ch32` and the app).
 - The pin applies whether or not the function is aligned today. Layout drifts with unrelated edits and with the build path ([README, Firmware](../README.md#firmware)), so an entry aligned by luck does not stay aligned.
 - The attribute does nothing on an inlined function. Pin only functions that exist as symbols in the ELF: `#[inline(never)]` bodies and the interrupt handlers.
-- The four interrupt bodies share one `.trap.rust` section, so each carries its own pin ([`firmware/servo-ch32/src/runtime/isr.rs`](../firmware/servo-ch32/src/runtime/isr.rs)).
+- The five interrupt bodies share one `.trap.rust` section, so each carries its own pin ([`firmware/servo-ch32/src/runtime/isr.rs`](../firmware/servo-ch32/src/runtime/isr.rs)).
 - New hot code adds the attribute and the script entry in the same change.
 
 The script reads the linked image and fails when a listed function enters at 2 mod 4 or is missing (renamed or inlined). CI runs it on the release image and on the bench image.
