@@ -4,11 +4,11 @@ The normative specification of the osc-native servo-bus protocol:
 break-framed, 5 overhead bytes per frame, hardware-CRC-friendly, designed
 to run whole on sub-$0.20 MCUs. Every physical-layer behavior the design
 leans on was measured on real silicon (V006 servo, V203 HSE host); the
-measured facts are collected in §11 and cited inline as [F1]..[F17].
+measured facts are collected in sec 11 and cited inline as [F1]..[F18].
 
 ## 1. Goals and non-goals
 
-The philosophy in one line: **an efficient wire and a quick turnaround —
+The philosophy in one line: **an efficient wire and a quick turnaround -
 low latency as the product of both.** Spend the fewest bytes per exchange,
 and never make the wire wait on the CPU. Simplicity is the mechanism, not
 a trade-off: every byte and every microsecond this protocol saves over
@@ -16,18 +16,18 @@ DXL comes from deleting machinery, not adding it.
 
 Goals, in priority order:
 
-1. **Simplicity** — the servo-side transport should be a two-state framer, a
+1. **Simplicity** - the servo-side transport should be a two-state framer, a
    counted DMA ring, and a dispatcher. No per-byte parsing, no byte stuffing,
    no unstuffing pass, no hardware-timed reply grid, no RDT tuning surface.
-2. **Wire efficiency and turnaround** — 5 overhead bytes + a break per
-   frame (DXL: 10–12 plus stuffing), and length is known two bytes in, so
+2. **Wire efficiency and turnaround** - 5 overhead bytes + a break per
+   frame (DXL: 10-12 plus stuffing), and length is known two bytes in, so
    dispatch and reply staging overlap the instruction's own wire time; the
-   reply's first byte waits on nothing — not a completed encode (streaming
+   reply's first byte waits on nothing - not a completed encode (streaming
    TX), not a folded CRC (hardware CRC engine), not a reply grid
    (enable-when-ready).
-3. **Cheap-MCU fit** — everything must run on the V006 tier: one UART, one
+3. **Cheap-MCU fit** - everything must run on the V006 tier: one UART, one
    DMA ring, the SPI block as a CRC engine, no input capture, no crystal.
-4. **Recoverability in the field** — a servo must be reachable regardless of
+4. **Recoverability in the field** - a servo must be reachable regardless of
    its configured baud or ID (rescue break, UID enumeration).
 
 Non-goals: DXL wire compatibility; multi-host arbitration (a single host
@@ -38,7 +38,7 @@ schedules the bus); encryption/auth.
 Single-wire half-duplex TTL bus, 3.3 V, host-scheduled (exactly one talker
 at any time by protocol construction). Two bus roles, and the names mean
 the roles: the **host** is the end that schedules every exchange; a
-**servo** is any addressable device that responds — a bus-device role, not
+**servo** is any addressable device that responds - a bus-device role, not
 a motor (a sensor node or a downstream gateway speaks the servo role
 unchanged).
 
@@ -56,28 +56,28 @@ unchanged).
   to open drain within the reply gap (sec 7). A node that idles push-pull
   clamps every other talker [F8]: this rule is the buffer replacement, not
   an optimization.
-- **Own-TX echo**: none on V006 — HDSEL gates RX during TX [F9]. Firmware
+- **Own-TX echo**: none on V006 - HDSEL gates RX during TX [F9]. Firmware
   never needs echo masking. The osc adapter runs full duplex (its TX and
   RX pins both on the wire) and turns its receiver off while it holds the
   wire, so neither its own bytes nor its own breaks reach its ring [F18].
   The protocol itself is agnostic.
 - **Baud**: operational baud is a config register selecting from
   **{0.5 M, 1 M, 2 M, 3 M}**, default **1 M**. DXL's legacy low rates are
-  pointless on this bus — recovery is the rescue break's job (§9.1), not a
+  pointless on this bus - recovery is the rescue break's job (sec 9.1), not a
   crawl-speed fallback. Servos run HSI; the host must be crystal-clocked.
   Measured margin: the V006 cannot be detuned far enough (±3.4 % full
-  HSITRIM throw) to break 3 M framing or data in either direction [F10] —
+  HSITRIM throw) to break 3 M framing or data in either direction [F10] -
   ≥3× the trimmed-HSI ±1 % budget, and lower rates only widen it.
-- **Rescue baud**: 0.5 M — the floor of the option set, not a fifth rate.
+- **Rescue baud**: 0.5 M - the floor of the option set, not a fifth rate.
   Rescue must work anywhere the protocol can work at all: a bus that can't
   carry the lowest operational rate can't run any configuration either, so
   the floor is by construction sufficient. Entered only via rescue break
-  (§9.1).
+  (sec 9.1).
 
 ## 3. Framing
 
 A frame is delimited by a **UART break**. **Protocol law: a transmitted
-break is exactly 10 bit-times dominant — one character time.** The shape
+break is exactly 10 bit-times dominant - one character time.** The shape
 is one 9-bit `0x00` character (M=1, bit 8 = 0): start + 9 data lows =
 10 low bit-times, then a clean stop bit. Unforgeable by data (every UART
 byte contains a high stop bit within 10 bit-times); no sync header, no
@@ -94,7 +94,7 @@ every reply at its detected breaks [F18]. The servo cannot: its bus is
 one pin under HDSEL, which disables the USART's LIN break detector on the
 target silicon [F16], so it times the low on the pin instead - a
 detector that qualifies at 9.5 bit-times, past the longest data low (9)
-and inside the law break (10), §3.4 [F17]. The half bit above 9 absorbs
+and inside the law break (10), sec 3.4 [F17]. The half bit above 9 absorbs
 the open-drain rise that lengthens every low (sec 2). Hardware `SBK` is off-law
 (~14 bit-times measured, F5).
 
@@ -113,10 +113,10 @@ Measured break behavior that the framer relies on:
 - A mid-frame framing error does not halt reception: the garbled byte
   rings and the stream continues [F4] - and it raises nothing at all
   (lows under 9.5 bit-times are invisible to the detector, and no
-  interrupt is enabled on the error flags, §3.4 [F17]). Ring + NDTR are
+  interrupt is enabled on the error flags, sec 3.4 [F17]). Ring + NDTR are
   the only ground truth.
 - Hardware `SBK` sends ~14-bit breaks (4.7 µs at 3 M, zero variance,
-  both chip families) [F5] — which is why the law shape is a 9-bit
+  both chip families) [F5] - which is why the law shape is a 9-bit
   `0x00` character, not `SBK`; receivers accept both (≥10 = break).
 
 ### 3.1 Frame anatomy
@@ -128,46 +128,46 @@ for hosts, servos, and chain-snooping peers):
 BREAK | ID | LEN | INST | payload[0..p] | CRC_lo | CRC_hi
 ```
 
-- `ID` — 1 byte. `0x01..0xF9` unicast, `0xFE` broadcast, `0x00`/`0xFF`
+- `ID` - 1 byte. `0x01..0xF9` unicast, `0xFE` broadcast, `0x00`/`0xFF`
   invalid (never valid on the wire: `0x00` is the break's ring byte, `0xFF`
   is idle-line noise), `0xFA..0xFD` reserved. In status frames, `ID` is the
   responder's ID.
-- `LEN` — u8: count of bytes following it (`INST` + payload + CRC =
+- `LEN` - u8: count of bytes following it (`INST` + payload + CRC =
   `3 + p`, any value ≥ 3). Frame end is knowable at byte 2:
-  `end = len_pos + 1 + LEN`. Max payload is 252 bytes — deliberately
+  `end = len_pos + 1 + LEN`. Max payload is 252 bytes - deliberately
   sized so the largest legal frame (258 ring bytes) fits whole in the RX
-  ring, which deletes chunked consumption from the framer (§4.1) and all
-  per-transfer capability limits (§5.1). Fleet-scale group ops fit
-  comfortably (§5.1); bigger transfers split into frames. A corrupted
+  ring, which deletes chunked consumption from the framer (sec 4.1) and all
+  per-transfer capability limits (sec 5.1). Fleet-scale group ops fit
+  comfortably (sec 5.1); bigger transfers split into frames. A corrupted
   `LEN` cannot wedge the framer: the frame fails CRC at deadline B, and
   any subsequent break re-anchors (the break wake fires in LOCKED too).
-- `INST` — bit 7: `0` = instruction, `1` = status (snoopers classify frames
+- `INST` - bit 7: `0` = instruction, `1` = status (snoopers classify frames
   without state; there is no status opcode). Instructions: bits [6:4]
-  opcode, bits [3:0] flags (§5). Status: bits [6:2] result code, bit 1
-  reserved (0), bit 0 = ALERT (§5.3).
-- `CRC` — little-endian osc-CRC-16 (§3.2) over the frame bytes
+  opcode, bits [3:0] flags (sec 5). Status: bits [6:2] result code, bit 1
+  reserved (0), bit 0 = ALERT (sec 5.3).
+- `CRC` - little-endian osc-CRC-16 (sec 3.2) over the frame bytes
   `ID .. payload`.
 
 ### 3.2 osc-CRC-16
 
-The covered bytes are **the frame bytes `ID, LEN, INST, payload`** —
+The covered bytes are **the frame bytes `ID, LEN, INST, payload`** -
 `3 + p` bytes, any parity, in natural wire order. Over that span:
 
 **CRC-16/ARC**: poly `0x8005` reflected (table form `0xA001`), init
 `0x0000`, reflected input and output, no output XOR. Check value:
-`crc("123456789") = 0xBB3D`. This is the textbook CRC-16 — any catalog
+`crc("123456789") = 0xBB3D`. This is the textbook CRC-16 - any catalog
 implementation works verbatim; no prefix, no byte swapping, no framing
 quirks.
 
 Hardware rationale: the V006 SPI CRC unit in **16-bit LSB-first mode**
 (poly register `0x8005`) shifts each little-endian halfword low byte
-first, low bit first — the exact bit order the UART itself puts on the
-wire — so DMA feeds the byte buffer unmodified and the engine computes
+first, low bit first - the exact bit order the UART itself puts on the
+wire - so DMA feeds the byte buffer unmodified and the engine computes
 the reflected CRC natively, accumulating across split DMA arms (ring
 wrap), at ~0.36 µs/B wall and ~zero CPU [F6][F11]. The engine's register
 holds the **bit-reversed** checksum (its shifter mirrors the reflected
 algorithm); the chip bit-reverses the 16-bit result once per frame
-(~40 cycles via the multiply trick — no table) when patching TX bytes or
+(~40 cycles via the multiply trick - no table) when patching TX bytes or
 comparing an RX verdict. Verified on silicon [F6]:
 `TCRCR("12345678") = 0xB93C = bitrev16(ARC = 0x3C9D)`.
 
@@ -176,14 +176,14 @@ The engine's halfword DMA appetite (even start address, whole halfwords
 leading `0x00` is a mathematical no-op under this flavor (`init = 0`:
 zero state shifting zero bits stays zero):
 
-- **Feed start** — the covered span begins at `ID = anchor + 1`, and one
+- **Feed start** - the covered span begins at `ID = anchor + 1`, and one
   of `anchor` / `anchor + 1` is always even. Even anchor: feed from the
   anchor, the break's ring byte leads as a no-op. Odd anchor: feed from
   `ID` directly. The break byte is a free alignment shim, included or
   excluded as parity demands.
-- **Feed end** — a span with a trailing odd byte feeds its even bulk by
+- **Feed end** - a span with a trailing odd byte feeds its even bulk by
   DMA; the last byte is folded into the read-back CRC state in software
-  (8 reflected shift steps, ~30 cycles — the only software CRC that
+  (8 reflected shift steps, ~30 cycles - the only software CRC that
   exists on the servo).
 
 On TX the frame buffer keeps a literal `0x00` at offset 0 for the same
@@ -213,10 +213,10 @@ Test vectors (covered bytes → CRC):
 
 Any CRC failure, LEN overrun, or framing anomaly drops the frame and
 returns the framer to HUNT; the next break is a hardware resync point.
-There is no FF-FF-FD-style hunting cold path — the break _is_ the hunt.
+There is no FF-FF-FD-style hunting cold path - the break _is_ the hunt.
 A mid-frame FE costs one frame (CRC rejects it), never the stream [F4].
 What a framing anomaly may and may not tell the implementation is
-normative — see §3.4.
+normative - see sec 3.4.
 
 ### 3.4 Fault contract (normative)
 
@@ -225,7 +225,7 @@ to two distinct roles:
 
 - **The break detector is the wake.** It is length-qualified - only a
   dominant span held past 9.5 bit-times fires it, a length valid data
-  never reaches (9 at most) and the §3 law break always does (10) - and
+  never reaches (9 at most) and the sec 3 law break always does (10) - and
   any-length span raises exactly one event, **fired a break-length into
   the span**. That can be before the stop-bit sample rings the break's
   `0x00`: a wake may beat its own byte into the ring, so its
@@ -237,7 +237,7 @@ to two distinct roles:
   enables, and it is deaf to the implementation's own break.
 - **The per-character error flags (FE/ORE/NE) are not events at all.**
   They are latched, positionless, coalescing, and unsafe to retire
-  mid-stream — so no interrupt is ever enabled on them. They latch
+  mid-stream - so no interrupt is ever enabled on them. They latch
   silently, self-clear incidentally under DMA drain traffic, and MAY be
   polled from a cold path as line-noise telemetry; nothing else may read
   them, and no decision may derive from them.
@@ -252,7 +252,7 @@ error character [F4].
 
 The contract, binding on every implementation of this protocol:
 
-- **Positions come from ring data** (§4.1), with one exception: a
+- **Positions come from ring data** (sec 4.1), with one exception: a
   break's position MAY be taken from a hardware latch at the detector's
   fire (the ring position the detector's DMA stamps), never from a
   wake's service time. Such a position may only END candidates - a frame
@@ -293,34 +293,36 @@ nothing until the next real break [F17].
 One circular RX DMA channel, armed once at boot; NDTR is read as a
 cursor, never reloaded (reloading a circular DMA channel drops or
 latches in-flight requests; and since anchors may sit at any parity,
-§3.2, nothing ever needs a reload). Two states:
+sec 3.2, nothing ever needs a reload). Two states:
 
 - **HUNT** - on the break wake: record the anchor = the ring position of
   the break's `0x00` (it may ring just after the wake). Enter LOCKED.
-- **LOCKED** — deadline A at anchor + 3 byte-times + a half-byte-time of
-  wake slack: the full header (ID, LEN, INST) is in the ring — read it,
+- **LOCKED** - deadline A at anchor + 3 byte-times + a half-byte-time of
+  wake slack: the full header (ID, LEN, INST) is in the ring - read it,
   compute frame end, prime the dispatcher from INST, set deadline B at
-  end + margin. At B: confirm NDTR reached the end, CRC-check, dispatch.
-  Short/failed → HUNT.
+  end + margin. Once only the two CRC bytes are outstanding, start the
+  CRC feed and dispatch, staging the effects; at B: confirm NDTR reached
+  the end, and the CRC verdict applies or drops them (COMMIT and MGMT
+  dispatch only after it). Short/failed → HUNT.
 
-Deadlines come from SysTick compare; both are computed, not discovered —
+Deadlines come from SysTick compare; both are computed, not discovered -
 "frame end is predictable at header time." Dispatch and reply staging run
 under the instruction's own remaining wire time.
 
 Every frame fits whole in the ring by construction: the largest legal
-frame is 258 ring bytes (§3.1) against a 512 B ring. LOCKED is therefore
-the entire framer — two deadlines, no per-chunk work, no HT/TC draining,
+frame is 258 ring bytes (sec 3.1) against a 512 B ring. LOCKED is therefore
+the entire framer - two deadlines, no per-chunk work, no HT/TC draining,
 no staging buffers. The dispatch budget is generous: after deadline B the
 frame's bytes stay valid until the host sends another ~254 bytes (~850 µs
-at 3 M, more at lower bauds) — and a scheduling host is awaiting the
+at 3 M, more at lower bauds) - and a scheduling host is awaiting the
 reply anyway.
 
 ### 4.2 TX path
 
 Reply buffer: `[0x00][ID][LEN][INST|0x80][payload][crc][crc]`
-in a halfword-aligned static — the `0x00` at offset 0 is an alignment
+in a halfword-aligned static - the `0x00` at offset 0 is an alignment
 byte and CRC no-op; an odd payload's last byte folds into the CRC in
-software at patch time (§3.2). Sequence: law break (§3, a
+software at patch time (sec 3.2). Sequence: law break (sec 3, a
 bracketed-M `0x00` character) → enable
 UART TX DMA from offset 1 → simultaneously
 enable SPI-CRC DMA from offset 0 → the CRC engine outruns the wire 8:1,
@@ -331,7 +333,7 @@ at TC has a wire deadline. A reply may pause between its DMA arms while
 the servo's control kernel runs: each pause is about one kernel body
 (under about 60 us at 20 kHz), far inside the starve horizon (sec 3.4).
 
-No hardware-timed kickoff: TX start is "enable the channel when ready" —
+No hardware-timed kickoff: TX start is "enable the channel when ready" -
 the break makes reply timing non-critical, which deletes the TIM-compare
 kickoff machinery, the RDT register, and its whole tuning surface.
 
@@ -383,21 +385,21 @@ independently snapshotted and CRC'd.
 
 | flag  | name           | meaning                                                                        |
 | ----- | -------------- | ------------------------------------------------------------------------------ |
-| bit 0 | HOLD / PROFILE | writes: staged, applied by COMMIT · reads: payload names a profile slot (protocol sec 5.2) |
-| bit 1 | —              | reserved (0) — future extension                                                |
+| bit 0 | HOLD / PROFILE | writes: staged, applied by COMMIT · reads: payload names a profile slot (sec 5.2) |
+| bit 1 | -              | reserved (0) - future extension                                                |
 | bit 2 | NOREPLY        | suppress the status frame                                                      |
 | bit 3 | PER_TARGET     | group op uses per-target addressing                                            |
 
 | op  | name    | payload                                                              | reply                                 |
 | --- | ------- | -------------------------------------------------------------------- | ------------------------------------- |
 | 0x0 | invalid | (INST 0x00 never valid, like ID 0x00)                                |                                       |
-| 0x1 | PING    | —                                                                    | status: model(2), fw(2) — no UID: 16 more bytes on the hottest liveness check; the UID is an internal value and MGMT ENUM (§9.2) is its only reader |
+| 0x1 | PING    | -                                                                    | status: model(2), fw(2) - no UID: 16 more bytes on the hottest liveness check; the UID is an internal value and MGMT ENUM (sec 9.2) is its only reader |
 | 0x2 | READ    | addr(2), count(2)                                                    | status: data(count)                   |
 | 0x3 | WRITE   | addr(2), data(n)                                                     | status: empty (ack)                   |
-| 0x4 | COMMIT  | — (broadcast)                                                        | none                                  |
-| 0x5 | GREAD   | addr(2), count(2), id-list — or PER_TARGET: [id, addr(2), count(2)]× | status chain (§6)                     |
-| 0x6 | GWRITE  | addr(2), count(1), [id, data(count)]× — or PER_TARGET variant        | none (NOREPLY implied unless flagged) |
-| 0x7 | MGMT    | sub-op byte + args (§9)                                              | per sub-op                            |
+| 0x4 | COMMIT  | - (usually broadcast)                                                | broadcast: none; unicast: empty status |
+| 0x5 | GREAD   | addr(2), count(2), id-list - or PER_TARGET: [id, addr(2), count(2)]× | status chain (sec 6)                     |
+| 0x6 | GWRITE  | addr(2), count(1), [id, data(count)]× - or PER_TARGET variant        | none (NOREPLY implied)                |
+| 0x7 | MGMT    | sub-op byte + args (sec 9)                                              | per sub-op                            |
 
 Notes:
 
@@ -405,11 +407,11 @@ Notes:
   a single-target read is a one-slot GREAD; WRITE+HOLD is RegWrite; COMMIT
   is Action; GWRITE is SyncWrite; GWRITE+HOLD+COMMIT is the atomic fleet
   update. Addressing mode is one flag, and it stops there.
-- Status result codes: see §5.3.
+- Status result codes: see sec 5.3.
 - The control table is flat (address == offset, 1024 B); `addr` is
   2 bytes, `count` is 2 bytes for reads (kept u16 for field alignment in
-  the payload view; values cap at 252, §5.1) and 1 byte per GWRITE slice.
-- **READ/GREAD addressing is unconstrained** — any `addr`, any `count`.
+  the payload view; values cap at 252, sec 5.1) and 1 byte per GWRITE slice.
+- **READ/GREAD addressing is unconstrained** - any `addr`, any `count`.
   Every reply payload streams from a copy - the word-aligned reply buffer,
   or the snapshot buffer, which places the payload at its source's
   address mod 4 and feeds the CRC from an even byte (sec 4.2) - so the
@@ -419,14 +421,14 @@ Notes:
 
 ### 5.1 Size limits
 
-`LEN` is the only size limit — one ceiling, no capability registers:
+`LEN` is the only size limit - one ceiling, no capability registers:
 
 - Payload caps at 252 B. Fleet-scale group ops fit in one frame: a
-  uniform GREAD lists 248 IDs — one shy of the full 249-ID unicast space
-  (§3.1) — a PER_TARGET GREAD 50 targets, a uniform 4 B-data GWRITE 49
+  uniform GREAD lists 248 IDs - one shy of the full 249-ID unicast space
+  (sec 3.1) - a PER_TARGET GREAD 50 targets, a uniform 4 B-data GWRITE 49
   targets.
-- Every frame sits whole in the ring until its CRC passes (§4.1), so
-  nothing is applied from an unverified frame — no partial-apply, no
+- Every frame sits whole in the ring until its CRC passes (sec 4.1), so
+  nothing is applied from an unverified frame - no partial-apply, no
   rollback, and no per-transfer staging caps or capability registers.
 - Larger transfers split into multiple frames; a WRITE+HOLD sequence
   with one COMMIT keeps a multi-frame update atomic. Reads are status
@@ -441,9 +443,9 @@ need they serve (position + velocity + current + temperature live in
 different table sections) is met span-granularly instead:
 
 - A **profile region** in the flat table (`0x2C0..0x300`): 4 slots × 8
-  packed span words, configured once with ordinary WRITEs — no new
+  packed span words, configured once with ordinary WRITEs - no new
   instruction, no hidden state. A span word is
-  `u16 = [addr:10][count:6]` — raw byte addressing over the whole 1024 B
+  `u16 = [addr:10][count:6]` - raw byte addressing over the whole 1024 B
   table, spans of 1..63 bytes. `count = 0` **disables** the word, and
   disabled words are skipped rather than terminating the slot, so a host
   can toggle one span with a single 2-byte write; the all-zero boot image
@@ -463,11 +465,11 @@ different table sections) is met span-granularly instead:
   fields arrive: the frame is shifted for the first span, so a later span
   lands at its own address mod 4 only when the spans ahead of it add up
   to that.
-- Errors are read-time (§5.3): a slot index past the region, an empty
+- Errors are read-time (sec 5.3): a slot index past the region, an empty
   slot, or a span leaving the table is `range`; a slot totalling past the
-  252 B reply ceiling (§5.1) is `limit`.
+  252 B reply ceiling (sec 5.1) is `limit`.
 - Scattered _writes_ need no counterpart: `WRITE+HOLD` per span plus one
-  `COMMIT` is already atomic — inline scatter-writes would add cross-span
+  `COMMIT` is already atomic - inline scatter-writes would add cross-span
   validation complexity for no capability gain.
 
 Implementation note (tearing): a span of up to 7 bytes is copied by the
@@ -481,44 +483,44 @@ TEL row (sec 5.6).
 
 ### 5.3 Errors: three layers
 
-There is no status opcode — a status frame is INST bit 7, and its result
+There is no status opcode - a status frame is INST bit 7, and its result
 code shares the byte (bits [6:2], 32 values). Errors split by layer:
 
-1. **Frame-level** (CRC fail, malformed): **no reply, ever** — a corrupt
+1. **Frame-level** (CRC fail, malformed): **no reply, ever** - a corrupt
    frame's ID is untrustworthy, so a servo cannot know it was addressed.
    The host sees a timeout; the servo increments a diagnostics counter in
    the telemetry region (CRC-fail count, framing-drop count) readable on
    any later read. A latched "I saw a bad frame" reply code would be
    answering a question nobody can safely ask.
 2. **Instruction-level** (valid frame, rejected request): the 5-bit result
-   code, empty payload — `OK`, `instruction` (unknown op/flags), `range`
+   code, empty payload - `OK`, `instruction` (unknown op/flags), `range`
    (addr/count out of bounds, or a PROFILE read naming a bad, empty, or
-   table-overrunning slot — §5.2), `access` (read-only, or SAVE with
+   table-overrunning slot - sec 5.2), `access` (read-only, or SAVE with
    torque enabled),
    `validation` (value rejected by field rules), `busy`, `limit`
-   (requested reply exceeds the frame ceiling, §5.1), `predecessor-silent`
-   (§6),
+   (requested reply exceeds the frame ceiling, sec 5.1), `predecessor-silent`
+   (sec 6),
    `hardware`. One more code is not an error at all: `stream` marks the
    unsolicited TEL burst frames of sec 5.6. Exact numeric assignments
    live with the implementation.
 3. **Device-level** (alarms: overtemperature, overcurrent, encoder fault):
    orthogonal to any one instruction's result, so it takes no result-code
-   space — status bit 0 (**ALERT**) is set on *every* status frame while
+   space - status bit 0 (**ALERT**) is set on *every* status frame while
    the alarm register is nonzero, prompting the host to read it. The same
    alert-bit semantics as DXL, because they're right. Which alarms exist
    is per model; the osc-servo set is in sec 5.7.
 
 ### 5.4 Common register blocks
 
-The table map is per-model ABI — a servo and a sensor node share the
+The table map is per-model ABI - a servo and a sensor node share the
 protocol, not the register map (the DXL shape, and the right one: the
 map is where models differ). What **is** protocol is a small register
-set every node carries at fixed addresses, so model-agnostic tooling —
+set every node carries at fixed addresses, so model-agnostic tooling -
 rescue and baud migration, CAL verification, health polls, discovery
-triage — works on any node without knowing its model. Three blocks,
+triage - works on any node without knowing its model. Three blocks,
 each at the front of its region:
 
-**Identity** `0x000..0x010` — RO, never saved, at the same address on
+**Identity** `0x000..0x010` - RO, never saved, at the same address on
 every firmware version:
 
 | addr  | name                | width | access | notes                                  |
@@ -532,11 +534,11 @@ every firmware version:
 | 0x00B | `tel_chunks_max`    | u8    | RO     | sec 5.6: the chunks a TEL row copies at most |
 | 0x00C | -                   | 4 B   | rsvd   |                                        |
 
-**TELEMETRY-COMMON** `0x010..0x030` — volatile:
+**TELEMETRY-COMMON** `0x010..0x030` - volatile:
 
 | addr  | name                 | width | access | notes                                       |
 | ----- | -------------------- | ----- | ------ | ------------------------------------------- |
-| 0x010 | `fault_flags`        | u8    | RO     | the sec 5.3 alarm register — ALERT's read target |
+| 0x010 | `fault_flags`        | u8    | RO     | the sec 5.3 alarm register - ALERT's read target |
 | 0x011 | `status_flags`       | u8    | RO     | bit 0 `UNSAVED`, bit 1 `CONFIG_DEFAULTS`, bit 2 `CALIB_DEFAULTS` (sec 5.7, sec 9.4); bits 3-7 reserved |
 | 0x012 | `trim_steps`         | i8    | RO     | applied clock-trim total (sec 9.3)          |
 | 0x013 | -                    | 1 B   | rsvd   |                                             |
@@ -544,7 +546,7 @@ every firmware version:
 | 0x018 | `framing_drop_count` | u32   | RW     |                                             |
 | 0x01C | -                    | 20 B  | rsvd   |                                             |
 
-**CONFIG-COMMON** `0x150..0x160` — SAVE-persisted (sec 9.4), RW: how the
+**CONFIG-COMMON** `0x150..0x160` - SAVE-persisted (sec 9.4), RW: how the
 servo talks:
 
 | addr  | name                   | width | access | notes                                  |
@@ -560,7 +562,7 @@ servo talks:
   registry (class names and assigned numbers) lives in
   `osc-protocol::models`.
 - Reserved bytes read zero; writes touching them reject with `access`.
-  Extension fills reserved slots, announced by `capability_flags` bits —
+  Extension fills reserved slots, announced by `capability_flags` bits -
   a host that doesn't know a bit ignores the bytes it covers.
 - Everything else is model-specific space (`0x030..0x150`,
   `0x160..0x2C0`, `0x300..0x400`), except the profile region's own pin
@@ -1770,11 +1772,11 @@ servo, in list order. Sequencing is snoop-driven and break-framed, which
 makes it cheap and robust:
 
 - Slot 0 replies to the instruction like a unicast read (≥ reply gap after
-  instruction end, §7).
+  instruction end, sec 7).
 - Slot k>0 counts _status_ frames (INST bit 7) on the wire since the
-  GREAD; when frame k−1 completes (its end is known at its LEN byte — no
+  GREAD; when frame k−1 completes (its end is known at its LEN byte - no
   timing inference), slot k starts after reply gap. Snoopers do **not**
-  CRC-validate predecessor statuses — the chain consumes nothing from the
+  CRC-validate predecessor statuses - the chain consumes nothing from the
   body, only the framing-level end. The end comes from LEN, so a uniform
   GREAD's slot checks it: a predecessor status is either the span the
   GREAD read or an empty error status (sec 5.3), and any other LEN is a
@@ -1803,16 +1805,16 @@ makes it cheap and robust:
 
 There is no FAST/regular split and no per-block checkpoint CRC: each chain
 element is a complete, independently CRC'd status frame, and the break
-delimiter gives every snooper hardware resync per element — the problem the
+delimiter gives every snooper hardware resync per element - the problem the
 DXL checkpoint format solved does not exist here.
 
 ## 7. Timing rules
 
 | parameter               | value                                      | rationale                                                                                  |
 | ----------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| reply gap               | 12 µs after frame end, at every baud       | host TC→release margin — a register poke, i.e. a time-domain quantity: fixed µs neither balloons at 0.5 M (2 byte-times was 40 µs of mandated silence) nor thins at 3 M |
+| reply gap               | 12 µs after frame end, at every baud       | host TC→release margin - a register poke, i.e. a time-domain quantity: fixed µs neither balloons at 0.5 M (2 byte-times was 40 µs of mandated silence) nor thins at 3 M |
 | RESPONSE_DEADLINE       | config register, default 1000 µs (all bauds) | chain reclaim (trigger-to-break lead, sec 6) + host timeout; covers the servo's turnaround and the idle gaps inside its reply under traffic up to the published capacity; NOT a reply-time prescription - a servo replies when ready |
-| break length (TX)       | exactly 10 bit-times (§3 law; 9-bit 0x00 character) | break ≡ 1 character: exact span algebra + LIN-detectable; SBK (~14 bits, F5) is off-law |
+| break length (TX)       | exactly 10 bit-times (sec 3 law; 9-bit 0x00 character) | break ≡ 1 character: exact span algebra + LIN-detectable; SBK (~14 bits, F5) is off-law |
 | inter-frame gap (host)  | none required                              | breaks self-delimit; back-to-back host frames are legal                                    |
 
 Turnaround (instruction wire-end to status break fall) is the
@@ -1822,18 +1824,18 @@ the kernel's share of the CPU (about 36% at rest, 67% while moving).
 Measured with the motor at rest (torque off), ping p50 is about 70 us at
 1 M and 77 us at 3 M (p99 99 us), a 32 B READ 81 us and a goal WRITE
 166 us at 3 M. The instruction's own bytes cost nothing on top, since
-dispatch overlaps their arrival (speculation; see
-`osc-servo-transport.md`, dispatch speculation). Turnaround is a derived
+dispatch overlaps their arrival (dispatch before the verdict, transport
+sec 4). Turnaround is a derived
 quantity, checked against RESPONSE_DEADLINE, not a budget of its own;
 see `osc-servo-transport.md` (tick-by-tick exchange trace) for the
 pipeline.
 
 The intended hot loop leans on writes being free of turnaround entirely:
 `GWRITE(HOLD|NOREPLY) × groups → COMMIT (broadcast, silent) → GREAD
-telemetry chain` — writes cost pure wire time (back-to-back frames are
+telemetry chain` - writes cost pure wire time (back-to-back frames are
 legal), the apply instant is one broadcast, and the telemetry chain is
 the implicit ack: a rejected write surfaces within one cycle as the
-ALERT bit on that servo's status (§5.3).
+ALERT bit on that servo's status (sec 5.3).
 
 ## 8. Host requirements
 
@@ -1844,7 +1846,7 @@ ALERT bit on that servo's status (§5.3).
   break is junk. The osc adapter reads its DMA ring count in the LIN break
   detector's interrupt, which preempts everything else so it lands within
   a byte-time of the break [F18].
-- osc-CRC (textbook CRC-16/ARC, §3.2).
+- osc-CRC (textbook CRC-16/ARC, sec 3.2).
 - The bus pull-up, at the host end: servos only pull low (sec 2).
 - Drive discipline if on a buffer-less bus (release when idle) [F8].
 - Schedule the bus: one outstanding instruction / chain at a time;
@@ -1861,7 +1863,7 @@ ALERT bit on that servo's status (§5.3).
 ### 9.1 Rescue break
 
 A dominant low ≥ 300 µs at _any_ configured baud commands: switch the UART
-to the 0.5 M rescue rate — volatile only; ID retained, config registers
+to the 0.5 M rescue rate - volatile only; ID retained, config registers
 untouched, nothing persisted. A reboot exits rescue back to the configured
 baud. The signal itself is baud-agnostic (raw GPIO low suffices at the
 host), so it reaches a servo whose rate is unknown, and it unifies a
@@ -1874,7 +1876,7 @@ declares rescue after ≥300 µs of continuous low with the ring frozen. The
 frozen-ring requirement is what makes the window aliasing-proof at any
 host baud: data cannot hold the line low a whole byte-time without
 completing a character, and a completed character rings and moves the
-counter — the pulse's own ringed `0x00` (it chars ~a byte-time in)
+counter - the pulse's own ringed `0x00` (it chars ~a byte-time in)
 re-anchors the window and everything after it is provably byte-less. The
 servo's own TX is the one low the counter cannot see: HDSEL keeps own
 bytes out of the ring [F9], so a sample landing on a low bit of an own
@@ -1889,18 +1891,18 @@ resyncs at a provably-still ring position. No EXTI storm, no edge
 capture, no wake-path branches. Hosts should send pulses of ~1 ms (the
 300 µs floor plus generous sampler-jitter margin under load; repeats are
 free and idempotent). Recovery flow: rescue break →
-talk at 0.5 M → fix the baud register → COMMIT/reboot. Limitation: it
+talk at 0.5 M → fix the baud register → SAVE (sec 9.4). Limitation: it
 cannot interrupt a servo wedged mid-transmit (RX is muted during own TX
-[F9]) — it is config recovery, not a babble killer.
+[F9]) - it is config recovery, not a babble killer.
 
 ### 9.2 UID enumeration and ID assignment
 
-The UID is a **fixed 16-byte field** — UUID-width, because the wire format
+The UID is a **fixed 16-byte field** - UUID-width, because the wire format
 is the long-lived ABI and no catalog MCU burns in more than 128 bits
 (64/96/128 all exist; 96 dominates the STM32-clone pool). A chip fills it
 LSB-first from its silicon ID and zero-pads the tail: the V006's
 factory-burned 96-bit ESIG (RM ch. 19) lands in the low 12 bytes, UNIID1's
-low byte first. Read once at bringup and held as an internal value — not a
+low byte first. Read once at bringup and held as an internal value - not a
 table register (it would spend 16 read-only table bytes on something only
 discovery reads; ENUM is its sole consumer). The pad costs the prefix tree
 nothing: descent depth is driven by where UIDs differ, and same-silicon
@@ -1911,27 +1913,27 @@ simultaneous responses are garbage - and garbage _is_ the collision signal:
 
 - `MGMT ENUM [prefix_len, prefix…]` (broadcast): `prefix_len` counts bits,
   0..=128; the prefix carries `ceil(prefix_len/8)` bytes. The stream is
-  LSB-first — bit k of the UID is `uid[k/8] >> (k%8) & 1`, the same order
+  LSB-first - bit k of the UID is `uid[k/8] >> (k%8) & 1`, the same order
   the UART shifts bits onto the wire. A servo whose UID begins with the
   prefix replies `OK` with its full 16-byte UID; everyone else stays
   silent. Mismatches and malformed queries draw no reply on the broadcast
-  wire — a nack storm is the one reply a broadcast must never produce
-  (unicast keeps the §5.3 layer-2 `instruction` verdict). Matching servos
+  wire - a nack storm is the one reply a broadcast must never produce
+  (unicast keeps the sec 5.3 layer-2 `instruction` verdict). Matching servos
   are same-die replicas running cycle-identical firmware, so an unguarded
   collision is a lie waiting to happen: they answer in unison, and two
   near-equal frames superimposed sub-bit-aligned read back as ONE clean
-  frame — the walk records a unique match and the loser's subtree goes
+  frame - the walk records a unique match and the loser's subtree goes
   invisible (measured: superimposed pair probes usually decode as the
   dominant servo verbatim; the residue is literal wire-AND bytes).
   Two rules keep the collision signal honest:
-  - **Kill exemption** — colliding IS a matcher's contract, so a staged
+  - **Kill exemption** - colliding IS a matcher's contract, so a staged
     ENUM reply is exempt from any transport wire-safety kill a peer
     matcher's leading reply-break would trigger.
-  - **Reply slot draw** — an ENUM reply delays its trigger by
+  - **Reply slot draw** - an ENUM reply delays its trigger by
     `(fold(osc-CRC(uid)) XOR tick) mod ENUM_REPLY_SLOTS` byte-times
     (16 slots). The UID term separates same-reel sequential serials; the
     free-running tick term (boot-offset + drift entropy) makes every draw
-    fresh, so equal keys cannot hide a pair persistently — unison is a
+    fresh, so equal keys cannot hide a pair persistently - unison is a
     per-probe 1-in-16 accident, never a property of the pair.
 
   Host algorithm: clean reply with a quiet tail → unique match, CONFIRMED
@@ -1941,7 +1943,7 @@ simultaneous responses are garbage - and garbage _is_ the collision signal:
   descend one bit and retry; timeout → empty subtree. O(bits · N)
   exchanges plus two confirm probes per servo, boot-time only.
 - `MGMT ASSIGN [uid(16), new_id]` (broadcast): the servo whose UID matches
-  takes `new_id` — validated 1..=249 (the sole matcher may nack
+  takes `new_id` - validated 1..=249 (the sole matcher may nack
   `validation` without colliding), applied immediately so the ack already
   leaves from the new id, and mirrored into the config ID register so a
   later SAVE persists it; volatile until then. Solves the
@@ -1951,7 +1953,7 @@ simultaneous responses are garbage - and garbage _is_ the collision signal:
 
 Most consumers of clock discipline are covered by design:
 
-- Reply timing is event-driven (break-led, when-ready) — nothing is
+- Reply timing is event-driven (break-led, when-ready) - nothing is
   scheduled against a clock, so there is no grid for drift to skew.
 - HOST↔SERVO comms integrity has ≥3× margin over the worst possible HSI
   state, measured: the chip cannot be detuned far enough to break framing
@@ -1963,8 +1965,8 @@ Most consumers of clock discipline are covered by design:
   far below what any consumer cares about.
 
 One consumer is NOT covered by the single-sided F10 margin: **servo→servo
-snoop**. A chain slot fires off its predecessor's *status frame* (§6), so
-one HSI receives another HSI — the clock budget is PAIRWISE, and factory
+snoop**. A chain slot fires off its predecessor's *status frame* (sec 6), so
+one HSI receives another HSI - the clock budget is PAIRWISE, and factory
 spread reaches 7k+ ppm. At 3 M that garbles snooped status tails
 (crc/framing counters on every chained servo); trimming a fleet to a
 1.4 k ppm worst pair zeroes them, causally.
@@ -1982,7 +1984,7 @@ offset cancels in the difference, and what remains is clock skew plus the
 latch's jitter. Service lag, however long, never enters. Contract and
 hygiene:
 
-- Broadcast-only: a unicast CAL decodes as an instruction error — its ack
+- Broadcast-only: a unicast CAL decodes as an instruction error - its ack
   would put the replier's own break on the wire where the train starts.
   The whole fleet measures one train simultaneously.
 - The train follows the announce immediately; no frames inside the train.
@@ -1991,9 +1993,9 @@ hygiene:
   announced gaps valid decides NOTHING. A silent train is abandoned by a
   2-gap watchdog; a stray FE mid-train costs its gap, never the train.
 - The train's break bytes are ring noise the resolver's hunt scans off
-  silently (§3.3) — CAL is invisible to the link counters.
+  silently (sec 3.3) - CAL is invisible to the link counters.
 - Breaks decode threshold-free across the entire HSITRIM throw [F10], so
-  CAL also *rescues* a servo railed by a bad trim — the ruler works below
+  CAL also *rescues* a servo railed by a bad trim - the ruler works below
   the layer a bad trim breaks.
 
 CAL is the only input to the trim: frame traffic never trims, so nothing
@@ -2001,7 +2003,7 @@ the host sends between trains (any shape, any rate, any seam) moves a
 servo's clock. Each train feeds the oscillator-trim loop
 (`steps = round(err/step_effect)`, clamped +/-4 per train), applied by the
 main loop between frames; the total is readable at
-`telemetry.clock.trim_steps`. The step effect is self-measured - chip trim
+`trim_steps` (sec 5.4). The step effect is self-measured - chip trim
 steps are nonuniform, 1.4-3.2 k ppm/step measured - from one CAL's reading
 to the next, over the steps the earlier train applied. Volatile by design.
 
@@ -2014,7 +2016,7 @@ oscillator's frequency, which no baud setting moves.
 **Boot guidance: send at least two trains.** Full convergence is a
 two-point identification, not a precision problem: the first train's
 correction divides by the seeded nominal step effect, and a chip's true
-ppm-per-step is only knowable from the apply→remeasure pair — so chips
+ppm-per-step is only knowable from the apply→remeasure pair - so chips
 whose steps are weaker than nominal land one step short on the first
 train and finish on the second. Longer trains cannot buy this back
 (train noise ~±260 ppm is already a tenth of the smallest step); more
@@ -2023,10 +2025,10 @@ two suffice in practice, a third confirms.
 
 ### 9.4 Config persistence (SAVE)
 
-DXL gates all EEPROM-region writes behind torque-off — a category error
+DXL gates all EEPROM-region writes behind torque-off - a category error
 that conflates the storage medium with the data's mutability. The actual
 mid-motion hazard is the **flash program operation** (it stalls
-instruction fetch for milliseconds — lethal under a live control loop),
+instruction fetch for milliseconds - lethal under a live control loop),
 so that is what gets gated:
 
 - Config- and calib-region writes are always allowed (normal field
@@ -2037,7 +2039,7 @@ so that is what gets gated:
   A/B alternation on the reserved pages), and acks **after**
   completion - the servo is genuinely stalled during program, so hosts
   use a SAVE-specific timeout. FACTORY shares the stall and the timeout.
-- No write is torque-gated — there is no section lock. Field validation
+- No write is torque-gated - there is no section lock. Field validation
   rules still apply to every write; anything genuinely unsafe to change
   mid-motion is the control kernel's job to sequence, not the table's to
   forbid.
@@ -2142,13 +2144,13 @@ else uses the bus while it runs.
 | DMA1 CH4            | TX stream (enable-when-ready)                     |
 | DMA1 CH3 + SPI1     | CRC engine (no pins) [F6]                         |
 | DMA1 CH1            | ADC                                               |
-| DMA1 CH7            | TIM2_CH2: zeroes the break detector per rising edge (§3.4) |
+| DMA1 CH7            | TIM2_CH2: zeroes the break detector per rising edge (sec 3.4) |
 | DMA1 CH6            | copy-once snapshot buffer (sec 4.2)               |
 | DMA1 CH2, TIM3      | CAL break stamps: TIM2_UP latches TIM3's count (sec 9.3) |
 | SysTick             | framer deadlines A/B, reply gap, reclaim             |
-| TIM2, CH1 on PC0    | the break detector (§3.4)                         |
+| TIM2, CH1 on PC0    | the break detector (sec 3.4)                         |
 | TIM1                | motor control                                     |
-| EXTI                | unused — no transport consumer at all (§9.3)      |
+| EXTI                | unused - no transport consumer at all (sec 9.3)      |
 
 Notably absent (vs a DXL-style transport): input-capture edge timing,
 TIM-compare TX kickoff, an RDT register and its tuning surface,
@@ -2173,7 +2175,7 @@ and a direction buffer with its TX_EN pin.
 | F12 | DMA rounds odd MAR down; no unaligned 16-bit reads                                         | bringup measurement, V006 |
 | F13 | EXTI edge ISRs storm during traffic (own TX stretched 3×)                                  | HSITRIM sweep, V006   |
 | F14 | data decodes clean at ±3.4 % in both TX and RX directions                                  | HSITRIM sweep, V006   |
-| F15 | LBD runs sans LINEN, both chip families: length-qualified (≥10-bit spans only — 0 fires on framing-error injection and high-baud garble), safe flag-selective write-0 clear mid-traffic, one event per any-length span, **latched at the span's END** (== bit 10 for the 10-bit law break; a rescue pulse's wake arrives after the line rises), entry stamps 4 ticks p-p on a 400 µs grid; latched FE/NE/ORE with no interrupt enabled are harmless through marination. Measured with RX on its own pin (HDSEL=0); see F16 | bringup measurement, V006 + V203 |
+| F15 | LBD runs sans LINEN, both chip families: length-qualified (≥10-bit spans only - 0 fires on framing-error injection and high-baud garble), safe flag-selective write-0 clear mid-traffic, one event per any-length span, **latched at the span's END** (== bit 10 for the 10-bit law break; a rescue pulse's wake arrives after the line rises), entry stamps 4 ticks p-p on a 400 µs grid; latched FE/NE/ORE with no interrupt enabled are harmless through marination. Measured with RX on its own pin (HDSEL=0); see F16 | bringup measurement, V006 + V203 |
 | F16 | V006 never sets LBD while HDSEL=1, in any configuration tried (LINEN, LBDL, pin mode, RE alone, arm order); the same die sets it with HDSEL=0 | bringup measurement, V006 |
 | F17 | TIM2 break detector on the HDSEL pin (gated to count only while the pin is low, zeroed by DMA on every rising edge, overflow at 9.25 bit-times): 100/100 law breaks at 0.5M/1M/2M/3M at one ISR entry each, zero entries on an idle line, zero false breaks from frame data (`0x00` bytes included) or faster-baud garble, frames intact; a swept low wakes exactly when its gated count passes the reload, monotone at 4-tick resolution; a 1 ms low is one entry, a 5 ms low one wake plus one silent re-fire per 65536 ticks | bringup measurement, V006 |
 | F18 | V305 USART3 full duplex (RX on its own pin, tied to the wire): LBD sans LINEN fires 1:1 on the law break at 0.5M/1M/2M/3M (1000/1000 each, none on data `0x00` bytes); LBDL=1 never fires on it; the DMA ring count at the vector's entry, minus one, is the break's `0x00` while the entry lands within a byte-time (1000/1000 under a 50 µs masked main loop with the vector above it; 77% late, up to 14 bytes, with it masked); with LINEN=1 the first break after boot rings no `0x00`; RE off mutes own bytes and breaks | bringup measurement, V305 |
