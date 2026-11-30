@@ -1,4 +1,4 @@
-# osc servo transport — the deadline-pipelined receiver
+# osc servo transport - the deadline-pipelined receiver
 
 The servo-side transport of the osc-native protocol: how a sub-$0.20 MCU
 with no input capture and no crystal turns break-framed wire traffic into
@@ -29,10 +29,10 @@ Every hardware resource the transport touches, and its duty cycle:
 
 | resource        | role                                             | budget/event |
 |-----------------|--------------------------------------------------|--------------|
-| USART1          | half-duplex wire; HDSEL, no self-echo (F9)       | —            |
+| USART1          | half-duplex wire; HDSEL, no self-echo (F9)       | - |
 | TIM2 vector     | PFIC LOW (0x80). The break wake: TI1 on PC0 (remap 4), counter gated to run only while the line is low and zeroed by DMA1 CH7 at every rising edge, so its overflow at 9.5 bit-times is a break (sec 7) | one entry per break; ~16.5 us with the framer's break body (ping, bench probe) |
 | USART1 vector   | PFIC LOW (0x80). TC = TX arm drained, the one enabled source (never a DATAR read; FE/NE/ORE have no interrupt enable - they latch silently, sec 7) | TC body ~2-4 us/arm |
-| SysTick CNT/CMP | the transport clock (48 MHz, 32-bit) + the ONE comparator | — |
+| SysTick CNT/CMP | the transport clock (48 MHz, 32-bit) + the ONE comparator | - |
 | SysTick vector  | PFIC LOW (0xC0), after a pending wake or TC. Deadline mux: framer A/B, covered, chain trigger - and dispatch, inline (every class except verdict-first runs at the covered checkpoint or the fast path, sec 6) | arithmetic slots ~1-5 us; dispatch bodies ~10-70 us |
 | DMA1 CH5        | USART1 RX -> 512 B ring, circular, silent (no IRQ); **VERYHIGH, atop the ladder** (sec 7) | zero CPU |
 | DMA1 CH7        | TIM2_CH2 (IC2, rising edge) -> a RAM zero into TIM2 CNT, circular, one halfword per rising edge; VERYHIGH, below CH5 (sec 7) | zero CPU |
@@ -50,7 +50,7 @@ PFIC preemption is two-level (IPRIOR bit 7; bit 6 orders pending vectors
 within a level). The motor kernel (ADC = 29) is alone at HIGH outside a
 shunt burst, which hands HIGH to DMA1_CH1 (22) for its window: its
 entry waits only for a running critical section, whatever the wire
-carries. TIM2 + USART1 + SysTick + SW share LOW, the
+carries. TIM2 + USART1 + SysTick share LOW, the
 bus level, and therefore serialize against each other; a pending wake or
 TC runs before a pending deadline or stage. The main loop reaches into
 bus state only under `pfic::mask_bus` (PFIC_ITHRESDR at the LOW level),
@@ -131,23 +131,23 @@ t=…    per-arm TC ISRs stream the remaining arms; final TC turns TX DMA
 ```
 
 Measured: 30.4 us from instruction end to status break fall (sec 10). The
-estimate chain above — reply-gap grid plus sub-byte estimate lateness —
+estimate chain above - reply-gap grid plus sub-byte estimate lateness -
 accounts for roughly half; the remainder is trigger-body, break commit,
 and ISR-entry overheads.
 
-## 4. Why this is fast — first principles
+## 4. Why this is fast - first principles
 
-1. **Dispatch before the verdict — the spine.** Dispatch never waits on
+1. **Dispatch before the verdict - the spine.** Dispatch never waits on
    the CRC. It runs the moment the covered span is ringed (frontier) or
    the frame is complete (backlog), and STAGES its effects; the CRC
    verdict then gates those effects, never the work. This is not an
-   optimization layered on a "safe" path — it IS the default, for every
+   optimization layered on a "safe" path - it IS the default, for every
    class. The alternative (a non-dispatching path that schedules a CRC
-   check and blocks on the result before doing any work) spends ~5–7 us
+   check and blocks on the result before doing any work) spends ~5-7 us
    of bus CPU per frame spinning on a finished engine, and in a zero-gap
    burst those spins stack onto the burst-cycle critical path and widen
-   break-delivery lag — so no such path exists. The verdict gates two
-   effect kinds: the **wire effect** (a staged reply — SEND on pass,
+   break-delivery lag - so no such path exists. The verdict gates two
+   effect kinds: the **wire effect** (a staged reply - SEND on pass,
    DON'T-SEND on fail) and the **table effect** (a checked write - COMMIT
    stores it from the ring on pass, REVERT drops it on fail; a HOLD write
    is staged until a COMMIT frame). Ping/read stage only a wire effect; a
@@ -160,8 +160,8 @@ and ISR-entry overheads.
    write's turnaround.
 2. **Work hides under wire time.** The dispatch window (covered
    checkpoint -> frame end) runs decode + dispatch + reply build while the
-   last two CRC bytes are still in flight. Deadline B — the only step on
-   the reply's critical path — is reduced to "poll a finished CRC and arm
+   last two CRC bytes are still in flight. Deadline B - the only step on
+   the reply's critical path - is reduced to "poll a finished CRC and arm
    the trigger". The reply rides the reply-gap grid, not the dispatch
    time.
 3. **The verdict is almost always PASS.** Dispatch bets the frame passes
@@ -199,13 +199,13 @@ projections, never wake arrival.**
 
 The rationale is staleness, not latency. A handler that samples the ring
 cursor at ISR entry and classifies the event by `ring[cursor−1]` reads
-the wrong byte whenever service lags the wire by a byte-time — and at 3M
+the wrong byte whenever service lags the wire by a byte-time - and at 3M
 (3.33 us/byte) any dispatch body guarantees that lag, while two pended
 breaks coalesce into one PFIC entry. The failure is silent: the cursor
 has moved past the break byte, the test reads frame data, the framer
 ignores the "garble", and a fully intact frame in the ring is never
 anchored. A queue of cursor snapshots inherits the same staleness at
-capture time — entry delay ≥ 1 byte-time makes the snapshot stale before
+capture time - entry delay ≥ 1 byte-time makes the snapshot stale before
 it is stored. Latency merely amplifies staleness; deriving position from
 the stream removes the staleness, and latency stops meaning loss.
 
@@ -213,7 +213,7 @@ the stream removes the staleness, and latency stops meaning loss.
 
 The break wake carries neither position nor time. It is a pure wake, and
 its handler does only the bounded wire work: staged-reply kill (from
-which broadcast-ENUM replies are exempt — colliding is their contract,
+which broadcast-ENUM replies are exempt - colliding is their contract,
 and they ride a UID-keyed slot delay so twin matchers don't collide in
 undetectable unison, protocol sec 9.2) and chain suspend. Every aim and
 estimate is instead projected from live ring state at each resolve:
@@ -222,7 +222,7 @@ estimate is instead projected from live ring state at each resolve:
 aim / estimate = now + missing·tpb (+ span·tpb ≫ 6 drift pad)
 ```
 
-`now` and the cursor advance together, so ISR delivery lag — the thing a
+`now` and the cursor advance together, so ISR delivery lag - the thing a
 wake timestamp inherits wholesale (a 60 us-late wake makes the reply
 60 us late) - cancels out of the projection. The error is bounded by one
 byte-time plus one wake latency and is always on the LATE side: a byte
@@ -257,14 +257,14 @@ late.
 ### 5.2 The ring is the queue
 
 Frames are contiguous: `next anchor = anchor + footprint` (stream
-continuity). The cursor is read only at provably-quiet bootstrap moments —
+continuity). The cursor is read only at provably-quiet bootstrap moments -
 boot (position 0 by construction) and rescue confirm (a held-low line
 delivers no start edges, so the cursor is still); the ring is armed once
 and never reloaded. From then on:
 
 - **Fast path (successor available).** If newer activity exists beyond
-  the current frame's computed end — its end byte is ringed and more
-  followed — then every byte of this frame is already present. Resolve it
+  the current frame's computed end - its end byte is ringed and more
+  followed - then every byte of this frame is already present. Resolve it
   purely from ring data: header, covered, CRC, dispatch, in one pass, no
   deadlines. A backlog of N frames is walked N frames at a time with zero
   scheduling; the 512 B ring (≥ 15 hot-loop frames) is the queue, and it
@@ -284,7 +284,7 @@ and never reloaded. From then on:
 ### 5.3 Garble dies by data and the next break
 
 Per the fault contract (protocol sec 3.4), no frame is dropped, killed, or
-rejected on wake evidence — wake-time observations (service-time cursors,
+rejected on wake evidence - wake-time observations (service-time cursors,
 latched re-fires) lie under exactly the conditions a busy fleet produces:
 coalesced or lagged break service at high ISR occupancy, and latched-flag
 re-fires after NOREPLY frames (nothing transmits, so nothing retires a
@@ -336,7 +336,7 @@ its LEN claims across that frame's break. DES:
 
 ## 6. Instruction classes
 
-The class split is *stageability* — whether an instruction's effects can
+The class split is *stageability* - whether an instruction's effects can
 be staged behind the CRC verdict:
 
 - **Stageable - PING/READ/GREAD/WRITE/GWRITE.** Dispatch inline at the
@@ -344,7 +344,7 @@ be staged behind the CRC verdict:
   CRC feed chews underneath. The verdict at the frame end gates the
   staged effects: COMMIT/REVERT of a table write, then SEND/DON'T-SEND
   of a reply (sec 4: the commit lands before the reply is sequenced).
-- **Verdict-first — COMMIT/MGMT.** Their effects cannot be staged (COMMIT
+- **Verdict-first - COMMIT/MGMT.** Their effects cannot be staged (COMMIT
   applies the whole buffer; MGMT reboots), so the CRC is checked FIRST
   and dispatch runs only on a pass. Rare, short frames - the ~2 us
   blocking CRC poll is affordable where staging isn't possible.
@@ -400,12 +400,12 @@ by structure: it sits above every dispatch body (sec 2).
 
 The receive side's one hazard window is the RX-DMA drain of an inbound
 byte racing the CPU: if the drain lags, the break wake enters with the
-ring cursor not yet advanced past the byte — the resolver sees a
+ring cursor not yet advanced past the byte - the resolver sees a
 caught-up ladder and stays silent (no-reply). In isolation the drain is
 effectively instantaneous versus the interrupt (zero
 byte-still-undrained entries observed across soaks at 1M and 3M); the
 window opens ONLY under DMA1-arbiter contention, where a competitor
-delays the CH5 drain — 22% of frames at a moderate competing burst, 94%
+delays the CH5 drain - 22% of frames at a moderate competing burst, 94%
 at a heavy one. The arbiter preempts **per-beat** (RX stays clean even
 against a 256-transfer competitor once it outranks it), so RX at the top
 bounds its drain wait to a single in-flight transfer - a couple of
@@ -434,7 +434,7 @@ with zero no-reply/stale.
 
 **The no-DATAR rule.** The ladder protects only the byte already in RDR.
 A CPU DATAR read while a byte is mid-reception additionally kills the
-byte in the SHIFTER — no flag, no ring entry, no NDTR count — and no
+byte in the SHIFTER - no flag, no ring entry, no NDTR count - and no
 drain priority can help, because the byte dies before a DMA request ever
 exists. The window scales with bit time: unhittable at 2M/3M, systematic
 at 1M under one alignment. So nothing on the receive side ever touches
@@ -476,7 +476,7 @@ The rationale for waking on a length-qualified break detector rather
 than the error flags is first-principles: the error flags are latched, positionless, and
 coalescing, so a wake built on them must be throttled against garble
 storms (wrong-baud traffic heard as continuous framing errors), and any
-mute needs a restore path that itself cannot be starved — a structural
+mute needs a restore path that itself cannot be starved - a structural
 liability. A wake that never needs muting deletes the problem: the
 detector is length-qualified (only a dominant span past 9.5 bit-times
 fires it), so real errors never interrupt at all, and their consequences
@@ -528,7 +528,7 @@ clamped +/-4; round-to-nearest IS the deadband. The step effect is
 self-measured, CAL to CAL over the steps applied between (chip steps are
 nonuniform, 1.4-3.2k ppm; sanity-banded 0.8-4k). The total is applied via
 HSITRIM between frames and mirrored read-only at
-`telemetry.clock.trim_steps`. Wire format and rules are normative in
+TELEMETRY `trim_steps`. Wire format and rules are normative in
 protocol sec 9.3. DES:
 `tests/trim.rs` - trains converge/reject/watchdog, every mark served
 U(0, 60) us late reads within 0.1 step (`cal_ruler_ignores_wake_lag`),
@@ -543,7 +543,7 @@ The zero-gap argument, from first principles:
 
 1. **Capture.** Every byte is DMA'd regardless of CPU state; breaks pend
    and may coalesce, but sec 5 derives frame positions from the stream, so a
-   coalesced or delayed wake costs nothing — the fast path recovers every
+   coalesced or delayed wake costs nothing - the fast path recovers every
    completed frame from data.
 2. **Backlog.** Bounded by the ring (512 B ≈ 15 minimal hot-loop frames).
    The consumer outruns the wire (~2× worst case); sustained overrun is a
@@ -553,7 +553,7 @@ The zero-gap argument, from first principles:
    loss at 1M and 3M), not by a runtime guard.
 3. **Ordering.** At most one pending-verdict frame at a time (sec 6), so the
    in-order ring walk preserves frame order. A backlog write commits
-   before the frame behind it dispatches — DES-pinned by
+   before the frame behind it dispatches - DES-pinned by
    `backlog_write_then_read_processes_in_order`.
 4. **The host's side of the contract.** RESPONSE_DEADLINE must cover the
    full reply path - decode + dispatch + verify, stretched by the kernel
@@ -588,35 +588,35 @@ is 35.4 us, plain-flood 31.3 us.
 The shape: the reply's tail after the instruction's wire end is
 `max(serialized CPU pipeline, reply-gap grid)`. The grid is flat (12 us
 at every baud, protocol sec 7) and the estimate it hangs off is
-delivery-noise-free, so 0.5M/1M pings sit together — grid-bound. 2M/3M
-are pipeline-bound: the covered window shrinks below the dispatch body —
+delivery-noise-free, so 0.5M/1M pings sit together - grid-bound. 2M/3M
+are pipeline-bound: the covered window shrinks below the dispatch body -
 at 3M a short frame is fully ringed before the first deadline wake even
-fires — so the pipeline serializes after the frame end.
+fires - so the pipeline serializes after the frame end.
 
 ## 11. Glossary
 
-- **break** — line held low ≥ a byte-time; the out-of-band frame
+- **break** - line held low ≥ a byte-time; the out-of-band frame
   delimiter. Rings as one 0x00 byte and fires the break detector - the
   transport's only receive wake (FE latches too, unserviced). Break framing is the strong
   form of sync: DXL 2.0's `FF FF FD` hunting + byte stuffing is the
   workaround for not having an out-of-band delimiter at all.
-- **garble** — line damage that is not a break: a corrupted byte (slot
+- **garble** - line damage that is not a break: a corrupted byte (slot
   occupied, CRC will fail) or a phantom byte (noise-invented byte between
   frames). Raises no wake at all (lows under 9.5 bit-times are
   invisible to the detector, errors never interrupt); dies by data
   (sec 5.3).
-- **anchor / footprint** — a frame's start index in the ring / its total
+- **anchor / footprint** - a frame's start index in the ring / its total
   ring length including the break byte.
-- **covered span** — everything the CRC protects: the frame minus its two
+- **covered span** - everything the CRC protects: the frame minus its two
   trailing CRC bytes.
-- **covered checkpoint** — the moment the covered span is fully ringed
+- **covered checkpoint** - the moment the covered span is fully ringed
   (2 byte-times before frame end); the dispatch point.
-- **dispatch (the spine)** — decode + dispatch + reply build performed
-  before the CRC verdict — the default for every class, not an
+- **dispatch (the spine)** - decode + dispatch + reply build performed
+  before the CRC verdict - the default for every class, not an
   optimization (sec 4). Effects STAGE; they do not apply until the verdict.
-- **verdict** — the CRC result at the frame end, gating the staged
-  effects: the **wire effect** (a staged reply — SEND on pass, DON'T-SEND
-  on fail) and the **table effect** (staged writes — COMMIT on pass,
+- **verdict** - the CRC result at the frame end, gating the staged
+  effects: the **wire effect** (a staged reply - SEND on pass, DON'T-SEND
+  on fail) and the **table effect** (staged writes - COMMIT on pass,
   REVERT on fail). Ping/read stage only wire; a NOREPLY write only table;
   a reply-bearing write both, under one verdict, committed then
   sequenced (sec 4).
@@ -624,14 +624,14 @@ fires — so the pipeline serializes after the frame end.
   (ping/read/gread/write/gwrite - dispatch inline at the bus level, effects gated
   by the verdict), *verdict-first* (commit/mgmt, CRC checked before
   dispatch).
-- **deadline A / B** — header-readable check / frame-end check, both
+- **deadline A / B** - header-readable check / frame-end check, both
   ring-cadence projections (`now + missing byte-times`) re-derived at
   every wake (sec 5).
-- **reply gap** — the mandated wire gap between a frame and its reply
+- **reply gap** - the mandated wire gap between a frame and its reply
   (12 us, fixed at every baud - host TC->release is time-domain, protocol
   sec 7); the reply grid.
 - **fast path / scheduled path** - sec 5.2's split: complete-in-ring frames
   resolved from data with no clock / the newest frame timed by deadlines.
-- **starve horizon** — 64 byte-times of ring silence on a pending frame;
+- **starve horizon** - 64 byte-times of ring silence on a pending frame;
   the death authority for a garble-born candidate with no break behind it
   (sec 5.3).
