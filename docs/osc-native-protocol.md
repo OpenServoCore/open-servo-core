@@ -1532,7 +1532,7 @@ lands at the first medium tick after its commit (sec 5.7), within one
 medium period (10 ticks). From there, to a magnitude above the window
 floor, the applied duty climbs 128 (Q15) per tick from its start: the
 previous applied duty, or the window floor when the change starts from
-zero duty or reverses the sign. A window is *governed* when `duty`
+zero duty or reverses the sign. A window is *governed* when `duty_ticks`
 reaches the goal later than `(|goal| - start) / 128 + 2 + 10` ticks
 after the commit (the two ticks cover the sample alignment and the
 rounding, the ten the medium period the goal may wait for), or falls
