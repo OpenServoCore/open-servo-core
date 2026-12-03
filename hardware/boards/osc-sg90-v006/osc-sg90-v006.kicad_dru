@@ -1,75 +1,190 @@
 (version 1)
+# Custom design rules for the JLCPCB standard 4-layer service, 1 oz outer copper,
+# default stackup JLC04161H-7628. Same rule set and numbers as osc-dev-v006, from
+# https://jlcpcb.com/capabilities/pcb-capabilities
+#
+# Where this board differs from the dev board:
+# - Vias are tented, not plugged, and may sit in or beside a pad, so there is no
+#   plugged-via-to-pad rule.
+# - Edges take the V-cut clearance, so the board can go on a V-cut panel.
+# - No hole-to-edge rule. JLCPCB's 1 mm figure is for castellated holes only, and
+#   the copper-to-edge rules already hold every via back.
+# - The netclasses run at 0.1 mm, under JLCPCB's pad-to-pad floor, so that floor
+#   is a rule here.
 
-# JLCPCB 6-layer, 1 oz outer: 0.09/0.09 mm trace/space, V-cut edges.
-# Vias: 0.3 mm drill (no small-via surcharge); via-in-pad is fine, JLC 6-layer
-# boards get epoxy filled and capped vias.
 
-(rule "Track width minimum"
-  (condition "A.Type == 'Track'")
-  (constraint track_width (min 0.09mm))
+# --- Drill/Hole Size ---
+
+(rule "JLCPCB: Drill Hole Size"
+	(constraint hole_size (min 0.2mm) (max 6.3mm))
 )
 
-(rule "Copper clearance"
-  (condition "A.Net != B.Net")
-  (constraint clearance (min 0.09mm))
+# 0.2 and 0.25 mm holes cost more when the via is under 0.45 mm.
+(rule "JLCPCB: Via Hole Size"
+	(condition "A.Type == 'Via'")
+	(constraint hole_size (min 0.3mm))
 )
 
-(rule "Pad to track"
-  (condition "A.Type == 'Pad' && (B.Type == 'Track' || B.Type == 'Arc') && A.Net != B.Net")
-  (constraint clearance (min 0.1mm))
+# A 0.3 mm hole with a 0.45 mm via is the smallest pair at the standard price.
+(rule "JLCPCB: Via Diameter"
+	(condition "A.Type == 'Via'")
+	(constraint via_diameter (min 0.45mm))
 )
 
-(rule "Pad to pad"
-  (condition "A.Type == 'Pad' && B.Type == 'Pad' && A.Net != B.Net")
-  (constraint clearance (min 0.15mm))
+(rule "JLCPCB: Via Annular Ring"
+	(condition "A.Type == 'Via'")
+	(constraint annular_width (min 0.075mm))
 )
 
-# Solder jumpers: no paste, the chevron gap is meant to be bridged by hand.
-(rule "Jumper gap"
-  (condition "A.memberOfFootprint('JP*') && B.memberOfFootprint('JP*')")
-  (constraint clearance (min 0.09mm))
+(rule "JLCPCB: PTH Hole Size"
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole' && A.isPlated()")
+	(constraint hole_size (min 0.2mm) (max 6.3mm))
 )
 
-# TI X2SON land pattern: centre pad sits 0.12 mm from the corner pads.
-(rule "U1 land pattern"
-  (condition "A.memberOfFootprint('U1') && B.memberOfFootprint('U1')")
-  (constraint clearance (min 0.1mm))
+(rule "JLCPCB: NPTH Hole Size"
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'NPTH, mechanical' && !A.isPlated()")
+	(constraint hole_size (min 0.5mm))
 )
 
-(rule "Via drill + pad"
-  (condition "A.Type == 'Via'")
-  (constraint hole_size (min 0.30mm))
-  (constraint via_diameter (min 0.45mm))
-  (constraint annular_width (min 0.075mm))
+# Multilayer 1 oz: 0.20 mm recommended, 0.15 mm absolute minimum.
+(rule "JLCPCB: PTH Annular Ring"
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole' && A.isPlated()")
+	(constraint annular_width (min 0.15mm))
 )
 
-(rule "Hole to copper"
-  (constraint hole_clearance (min 0.20mm))
+(rule "JLCPCB: NPTH Annular Ring"
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'NPTH, mechanical' && !A.isPlated()")
+	(constraint annular_width (min 0.25mm))
 )
 
-(rule "Via to via"
-  (condition "A.Type == 'Via' && B.Type == 'Via'")
-  (constraint hole_to_hole (min 0.20mm))
+# A costly 4-wire kelvin test is added for holes under 0.3 mm with a diameter of
+# 0.4 mm or less.
+(rule "JLCPCB: Avoid 4-Wire Kelvin Test"
+	(condition "(A.Type == 'Via' && A.Hole < 0.3mm && A.Diameter <= 0.4mm) || (A.Type == 'Pad' && ((A.Hole_Size_X < 0.3mm && A.Size_X <= 0.4mm) || (A.Hole_Size_Y < 0.3mm && A.Size_Y <= 0.4mm)))")
+	(constraint annular_width (min 0.125mm))
 )
 
-# V-cut edges: JLC asks for 0.4 mm from the score centre line.
-(rule "Copper to board edge"
-  (constraint edge_clearance (min 0.40mm))
+
+# --- VIA Support Rules ---
+
+(rule "JLCPCB: Only Throughhole VIAs are supported"
+	(condition "A.Type == 'Via'")
+	(constraint assertion "!(A.isBlindBuriedVia() || A.isMicroVia())")
 )
 
-(rule "Silk text thickness"
-  (layer "?.Silkscreen")
-  (condition "A.Type == 'Text' || A.Type == 'Text Box'")
-  (constraint text_thickness (min 0.10mm))
+
+# --- Minimum Clearance ---
+#
+# Copper-to-copper clearance is governed by the netclass (Default 0.1 mm), not by
+# a rule here. A custom clearance rule REPLACES the netclass value wherever it
+# matches. JLCPCB multilayer floors for reference (1 oz):
+#   trace to trace 0.09 mm, pad to trace 0.10 mm, SMD pad to pad 0.15 mm,
+#   via hole to trace 0.20 mm.
+
+(rule "JLCPCB: SMD Pad to Pad Clearance (Different Nets)"
+	(condition "A.Type == 'Pad' && B.Type == 'Pad' && A.Net != B.Net")
+	(constraint clearance (min 0.15mm))
 )
 
-(rule "Silk text height"
-  (layer "?.Silkscreen")
-  (condition "A.Type == 'Text' || A.Type == 'Text Box'")
-  (constraint text_height (min 0.60mm))
+# Solder jumpers: no paste, the gap is meant to be bridged by hand.
+(rule "Footprint geometry: solder jumper gap"
+	(condition "A.memberOfFootprint('JP*') && B.memberOfFootprint('JP*')")
+	(constraint clearance (min 0.09mm))
 )
 
-(rule "Pad to silkscreen"
-  (condition "A.Type == 'Pad' && ((A.existsOnLayer('F.Mask') && B.Layer == 'F.Silkscreen') || (A.existsOnLayer('B.Mask') && B.Layer == 'B.Silkscreen'))")
-  (constraint silk_clearance (min 0.15mm))
+(rule "JLCPCB: Hole to Hole Clearance (Different Nets)"
+	(condition "A.Net != B.Net")
+	(constraint hole_to_hole (min 0.5mm))
+)
+
+(rule "JLCPCB: Via Hole to Via Hole Clearance (Same Net)"
+	(condition "A.Type == 'Via' && B.Type == 'Via' && A.Net == B.Net")
+	(constraint hole_to_hole (min 0.254mm))
+)
+
+(rule "JLCPCB: Pad Hole to Pad Hole Clearance (Pad with Hole, Different Nets)"
+	(condition "A.Type == 'Pad' && (A.Pad_Type == 'Through-hole' || A.Pad_Type == 'NPTH, mechanical') && B.Type == 'Pad' && (B.Pad_Type == 'Through-hole' || B.Pad_Type == 'NPTH, mechanical') && A.Net != B.Net")
+	(constraint hole_to_hole (min 0.5mm))
+)
+
+# Not stated by JLCPCB, implied by the other rules.
+(rule "JLCPCB: Via/Pad Hole to Via/Pad Hole Clearance (Same Net)"
+	(condition "(A.Type == 'Pad' || A.Type == 'Via') && (B.Type == 'Pad' || B.Type == 'Via') && A.Net == B.Net")
+	(constraint hole_to_hole (min 0.254mm))
+)
+
+(rule "JLCPCB: Via to Trace"
+	(condition "A.Type == 'Via' && B.Type == 'Track'")
+	(constraint hole_clearance (min 0.254mm))
+)
+
+(rule "JLCPCB: PTH to Trace"
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole' && A.isPlated() && B.Type == 'Track'")
+	(constraint hole_clearance (min 0.33mm))
+)
+
+(rule "JLCPCB: NPTH to Trace"
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'NPTH, mechanical' && !A.isPlated() && B.Type == 'Track'")
+	(constraint hole_clearance (min 0.254mm))
+)
+
+
+# --- Minimum Trace Width and Spacing ---
+
+(rule "JLCPCB: Trace Width (Outer Layer)"
+	(layer outer)
+	(condition "A.Type == 'Track'")
+	(constraint track_width (min 0.09mm))
+)
+
+(rule "JLCPCB: Trace Width (Inner Layer)"
+	(layer inner)
+	(condition "A.Type == 'Track'")
+	(constraint track_width (min 0.09mm))
+)
+
+
+# --- Legend ---
+
+(rule "JLCPCB: Minimum Line Width"
+	(layer "?.Silkscreen")
+	(condition "A.Type == 'Text' || A.Type == 'Text Box'")
+	(constraint text_thickness (min 0.1mm))
+)
+
+(rule "JLCPCB: Minimum Text Height"
+	(layer "?.Silkscreen")
+	(condition "A.Type == 'Text' || A.Type == 'Text Box'")
+	(constraint text_height (min 0.6mm))
+)
+
+(rule "JLCPCB: Pad to Silkscreen"
+	(condition "A.Type == 'Pad' && ((A.existsOnLayer('F.Mask') && B.Layer == 'F.Silkscreen') || (A.existsOnLayer('B.Mask') && B.Layer == 'B.Silkscreen')) ")
+	(constraint silk_clearance (min 0.15mm))
+)
+
+
+# --- Board Outlines ---
+#
+# V-cut panel: copper stays 0.4 mm from the edge. A routed edge needs 0.2 mm, so
+# this covers both.
+
+(rule "JLCPCB: Trace to Board Edge"
+	(condition "A.Type == 'Track'")
+	(constraint edge_clearance (min 0.4mm))
+)
+
+(rule "JLCPCB: Pad to Board Edge"
+	(condition "A.Type == 'Pad'")
+	(constraint edge_clearance (min 0.4mm))
+)
+
+(rule "JLCPCB: Via to Board Edge"
+	(condition "A.Type == 'Via'")
+	(constraint edge_clearance (min 0.4mm))
+)
+
+(rule "JLCPCB: Zone to Board Edge"
+	(condition "A.Type == 'Zone'")
+	(constraint edge_clearance (min 0.4mm))
 )

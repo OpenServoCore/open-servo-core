@@ -182,7 +182,7 @@ Three connectors share the same nets. Pick whichever fits your wiring:
 
 Pin order is `G` / `V` / `D` with `V` in the center, so a reversed bench header only swaps `DATA` and `GND`, never power.
 
-The powered board feeds `VSYS` onto `V+` to power downstream boards over the same cable. On the `DATA` line the order is connector, then ESD clamp (D501, RCLAMP0521T-ES, 0.35 pF), then the 22 Ohm series resistor (R501), then the pin. R501 is 22 Ohm rather than the usual 100 Ohm because `DATA` is the one line where edge speed matters at 3 Mbps over a whole chain, and the clamp does the protection work.
+The powered board feeds `VSYS` onto `V+` to power downstream boards over the same cable. On the `DATA` line the order is connector, then ESD clamp (D501, H3V3U10B, 0.3 pF), then the 22 Ohm series resistor (R501), then the pin. R501 is 22 Ohm rather than the usual 100 Ohm because `DATA` is the one line where edge speed matters at 3 Mbps over a whole chain, and the clamp does the protection work.
 
 R502 is a 100K idle keeper to `+3V3`, so `DATA` never floats with no host on the wire. It is too weak to be the bus pull-up, which lives at the host end.
 
@@ -456,7 +456,7 @@ The assembly price breaks down like this:
 |Manual assembly|$0.71|
 |Nitrogen reflow|$0.91|
 
-The extended fee works out to eight parts at $3.09 each. Eight SMD parts are outside the JLCPCB basic library, which are U201, U301, U101, R414, TH401, D501, C305 and J202. I found no basic part for any of them. The hand-soldering lines are the three JST connectors (J101, J502, J503).
+The extended fee works out to eight parts at $3.09 each. Eight SMD parts are outside the JLCPCB basic library, which are U201, U301, U101, R414, TH401, D501, C305 and J202. I found no basic part for any of them. After this order D501 moved to the H3V3U10B, a JLCPCB preferred part, which Economic assembly fits with no loading fee. The next order has seven. The hand-soldering lines are the three JST connectors (J101, J502, J503).
 
 The pin headers are not in this price. I solder those myself.
 

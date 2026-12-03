@@ -2,7 +2,7 @@
 	(version 20260206)
 	(generator "kicad-footprint-generator")
 	(layer "F.Cu")
-	(descr "Texas DSG0008A WSON, 8 Pin (https://www.ti.com/lit/ds/symlink/mspm0c1104.pdf); courtyard 0.075 mm outside the pads, so touching courtyards mean 0.15 mm pad-to-pad")
+	(descr "Texas DSG0008A WSON, 8 Pin (https://www.ti.com/lit/ds/symlink/mspm0c1104.pdf); courtyard 0.075 mm outside the pads and body, so touching courtyards mean 0.15 mm apart (JLCPCB 0402 minimum)")
 	(tags "Texas WSON NoLead")
 	(property "Reference" "REF**"
 		(at 0 -1.95 0)
@@ -93,6 +93,17 @@
 			)
 		)
 	)
+	(fp_rect
+		(start -1.325 -1.075)
+		(end 1.325 1.075)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "94c38e90-5544-44fa-bed5-9959e58f1f0c")
+	)
 	(pad "" smd roundrect
 		(at 0 -0.4)
 		(size 0.73 0.64)
@@ -159,17 +170,6 @@
 		(property pad_prop_heatsink)
 		(layers "F.Cu" "F.Mask")
 		(zone_connect 2)
-	)
-	(fp_rect
-		(start -1.325 -1)
-		(end 1.325 1)
-		(stroke
-			(width 0.05)
-			(type solid)
-		)
-		(fill no)
-		(layer "F.CrtYd")
-		(uuid "9b62238e-7566-49c9-a3bc-1521a95d4dd8")
 	)
 	(embedded_fonts no)
 	(model "${KICAD10_3DMODEL_DIR}/Package_SON.3dshapes/WSON-8-1EP_2x2mm_P0.5mm_EP0.9x1.6mm.step"
