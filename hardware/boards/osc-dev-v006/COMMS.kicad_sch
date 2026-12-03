@@ -2084,7 +2084,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "RCLAMP0521T-ES"
+		(property "Value" "H3V3U10B"
 			(at 50.8 62.2299 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -2106,7 +2106,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.lcsc.com/product-detail/C5180263.html"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C20615782.html"
 			(at 53.34 60.96 0)
 			(hide yes)
 			(show_name no)
@@ -2117,7 +2117,7 @@
 				)
 			)
 		)
-		(property "Description" "Bidirectional ESD protection diode, 5V, 0.35pF, DFN1006-2L"
+		(property "Description" "3.3V bidirectional ESD clamp, 0.3pF, DFN1006-2L"
 			(at 55.88 60.96 0)
 			(hide yes)
 			(show_name no)
@@ -2128,7 +2128,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C5180263"
+		(property "LCSC" "C20615782"
 			(at 48.26 60.96 90)
 			(hide yes)
 			(show_name no)
@@ -2139,7 +2139,7 @@
 				)
 			)
 		)
-		(property "MFPN" "RCLAMP0521T-ES"
+		(property "MFPN" "H3V3U10B"
 			(at 48.26 60.96 90)
 			(hide yes)
 			(show_name no)
