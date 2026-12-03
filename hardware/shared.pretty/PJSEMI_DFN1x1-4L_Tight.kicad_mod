@@ -1,10 +1,10 @@
-(footprint "Texas_X2SON-4_1x1mm_P0.65mm_Tight"
+(footprint "PJSEMI_DFN1x1-4L_Tight"
 	(version 20260206)
 	(generator "pcbnew")
 	(generator_version "10.0")
 	(layer "F.Cu")
-	(descr "X2SON 5 pin 1x1mm package, DQN0004A (Reference Datasheet: http://www.ti.com/lit/ds/sbvs193d/sbvs193d.pdf Reference part: TPS383x) [StepUp generated footprint]; courtyard 0.075 mm outside the pads, so touching courtyards mean 0.15 mm pad-to-pad")
-	(tags "X2SON")
+	(descr "PJSEMI DFN1x1-4L (PJ54xx LDO), on the TI X2SON-4 DQN0004A land; rotated so pin 1 (VOUT) is bottom left at 0 deg, as the PJSEMI datasheet top view and the JLCPCB part model draw it; courtyard 0.075 mm outside the pads, so touching courtyards mean 0.15 mm pad-to-pad")
+	(tags "DFN X2SON PJSEMI")
 	(property "Reference" "REF**"
 		(at 0 -1.5 0)
 		(layer "F.SilkS")
@@ -16,7 +16,7 @@
 			)
 		)
 	)
-	(property "Value" "Texas_X2SON-4_1x1mm_P0.65mm_Tight"
+	(property "Value" "PJSEMI_DFN1x1-4L_Tight"
 		(at 0 1.5 0)
 		(layer "F.Fab")
 		(uuid "ccbe134b-f5ea-46e1-8b68-d2f4ef4df282")
@@ -56,8 +56,8 @@
 	(attr smd)
 	(duplicate_pad_numbers_are_jumpers no)
 	(fp_line
-		(start -0.5 -0.25)
-		(end -0.25 -0.5)
+		(start -0.25 0.5)
+		(end -0.5 0.25)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -66,8 +66,8 @@
 		(uuid "4f758e6a-5b1f-482a-a1d1-732de337bcfb")
 	)
 	(fp_line
-		(start -0.5 0.5)
-		(end -0.5 -0.25)
+		(start 0.5 0.5)
+		(end -0.25 0.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -76,8 +76,8 @@
 		(uuid "5230699e-cf59-44ca-9ed2-6f4c63f190b0")
 	)
 	(fp_line
-		(start -0.25 -0.5)
-		(end 0.5 -0.5)
+		(start -0.5 0.25)
+		(end -0.5 -0.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -86,8 +86,8 @@
 		(uuid "df1794bb-cf1b-4896-8338-461dacb03cfd")
 	)
 	(fp_line
-		(start 0.5 -0.5)
-		(end 0.5 0.5)
+		(start -0.5 -0.5)
+		(end 0.5 -0.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -96,8 +96,8 @@
 		(uuid "00d1bfe4-c831-43e2-8b78-d465d1699c37")
 	)
 	(fp_line
-		(start 0.5 0.5)
-		(end -0.5 0.5)
+		(start 0.5 -0.5)
+		(end 0.5 0.5)
 		(stroke
 			(width 0.1)
 			(type solid)
@@ -117,7 +117,7 @@
 		)
 	)
 	(pad "" smd custom
-		(at -0.43 -0.325)
+		(at -0.325 0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Mask")
 		(thermal_bridge_angle 90)
@@ -137,7 +137,7 @@
 		(uuid "8fd1ed30-d83e-4869-a458-d7ad07cbcfce")
 	)
 	(pad "" smd custom
-		(at -0.43 -0.325)
+		(at -0.325 0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Paste")
 		(thermal_bridge_angle 90)
@@ -157,7 +157,7 @@
 		(uuid "f1bb5ec0-bb92-4c0f-b9c7-e7f49d98e576")
 	)
 	(pad "" smd custom
-		(at -0.43 0.325)
+		(at 0.325 0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Mask")
 		(thermal_bridge_angle 90)
@@ -177,7 +177,7 @@
 		(uuid "0d585da0-e3b5-40f8-850e-b13dfdf06d34")
 	)
 	(pad "" smd custom
-		(at -0.43 0.325)
+		(at 0.325 0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Paste")
 		(thermal_bridge_angle 90)
@@ -197,7 +197,7 @@
 		(uuid "17500922-8cdf-401b-b63c-8740b02c74c6")
 	)
 	(pad "" smd custom
-		(at 0.43 -0.325)
+		(at -0.325 -0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Mask")
 		(thermal_bridge_angle 90)
@@ -217,7 +217,7 @@
 		(uuid "eb8f7853-eec5-4190-8a68-2f2da7eb335e")
 	)
 	(pad "" smd custom
-		(at 0.43 -0.325)
+		(at -0.325 -0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Paste")
 		(thermal_bridge_angle 90)
@@ -237,7 +237,7 @@
 		(uuid "38437938-a54c-42e8-885c-45df8356ffb5")
 	)
 	(pad "" smd custom
-		(at 0.43 0.325)
+		(at 0.325 -0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Mask")
 		(thermal_bridge_angle 90)
@@ -257,7 +257,7 @@
 		(uuid "14ef8913-c474-4382-b0de-f7c7ef56f298")
 	)
 	(pad "" smd custom
-		(at 0.43 0.325)
+		(at 0.325 -0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Paste")
 		(thermal_bridge_angle 90)
@@ -277,7 +277,7 @@
 		(uuid "abc2f1ee-3b29-4dbd-9954-f2e86319542f")
 	)
 	(pad "1" smd custom
-		(at -0.43 -0.325)
+		(at -0.325 0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Cu")
 		(zone_connect 2)
@@ -298,7 +298,7 @@
 		(uuid "b6a01208-36f2-452d-9e25-c3f7797cc4cf")
 	)
 	(pad "2" smd custom
-		(at -0.43 0.325)
+		(at 0.325 0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Cu")
 		(zone_connect 2)
@@ -319,7 +319,7 @@
 		(uuid "426467ad-0eec-4e56-955d-7c476b421631")
 	)
 	(pad "3" smd custom
-		(at 0.43 0.325)
+		(at 0.325 -0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Cu")
 		(zone_connect 2)
@@ -340,7 +340,7 @@
 		(uuid "354d9613-5e51-4465-a3b7-a104b51c9adb")
 	)
 	(pad "4" smd custom
-		(at 0.43 -0.325)
+		(at -0.325 -0.43 90)
 		(size 0.148492 0.148492)
 		(layers "F.Cu")
 		(zone_connect 2)
@@ -361,8 +361,8 @@
 		(uuid "51d53fd8-7042-4120-a0d2-1d432b67578d")
 	)
 	(pad "5" smd roundrect
-		(at 0 0 45)
-		(size 0.58 0.58)
+		(at 0 0 135)
+		(size 0.51 0.51)
 		(layers "F.Cu" "F.Mask" "F.Paste")
 		(roundrect_rratio 0.25)
 		(solder_mask_margin -0.05)
@@ -371,8 +371,8 @@
 		(uuid "056799d3-89ce-414c-8e40-37a3968dff71")
 	)
 	(fp_rect
-		(start -0.735 -0.555)
-		(end 0.735 0.555)
+		(start -0.555 -0.735)
+		(end 0.555 0.735)
 		(stroke
 			(width 0.05)
 			(type solid)
@@ -390,7 +390,7 @@
 			(xyz 1 1 1)
 		)
 		(rotate
-			(xyz 0 0 0)
+			(xyz 0 0 -90)
 		)
 	)
 )

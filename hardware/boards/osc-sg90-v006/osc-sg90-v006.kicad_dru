@@ -6,7 +6,8 @@
 # Where this board differs from the dev board:
 # - Vias are tented, not plugged, and may sit in or beside a pad, so there is no
 #   plugged-via-to-pad rule.
-# - Edges take the V-cut clearance, so the board can go on a V-cut panel.
+# - Edges take JLCPCB's routed-edge minimum, 0.2 mm, under the dev board's 0.3 mm.
+#   Single boards or a mouse-bite panel only. A V-cut panel needs 0.4 mm.
 # - No hole-to-edge rule. JLCPCB's 1 mm figure is for castellated holes only, and
 #   the copper-to-edge rules already hold every via back.
 # - The netclasses run at 0.1 mm, under JLCPCB's pad-to-pad floor, so that floor
@@ -166,25 +167,25 @@
 
 # --- Board Outlines ---
 #
-# V-cut panel: copper stays 0.4 mm from the edge. A routed edge needs 0.2 mm, so
-# this covers both.
+# Routed edge (single boards or a mouse-bite panel): copper stays 0.2 mm from the
+# edge. A V-cut panel would need 0.4 mm.
 
 (rule "JLCPCB: Trace to Board Edge"
 	(condition "A.Type == 'Track'")
-	(constraint edge_clearance (min 0.4mm))
+	(constraint edge_clearance (min 0.2mm))
 )
 
 (rule "JLCPCB: Pad to Board Edge"
 	(condition "A.Type == 'Pad'")
-	(constraint edge_clearance (min 0.4mm))
+	(constraint edge_clearance (min 0.2mm))
 )
 
 (rule "JLCPCB: Via to Board Edge"
 	(condition "A.Type == 'Via'")
-	(constraint edge_clearance (min 0.4mm))
+	(constraint edge_clearance (min 0.2mm))
 )
 
 (rule "JLCPCB: Zone to Board Edge"
 	(condition "A.Type == 'Zone'")
-	(constraint edge_clearance (min 0.4mm))
+	(constraint edge_clearance (min 0.2mm))
 )
