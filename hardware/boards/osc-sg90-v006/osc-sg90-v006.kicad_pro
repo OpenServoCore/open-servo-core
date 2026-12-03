@@ -829,7 +829,7 @@
     "DRU": "osc-sg90-v006.kicad_dru",
     "FAB": "JLCPCB",
     "PROJECT": "open-servo-core",
-    "REV": "v0.0",
+    "REV": "Rev. 1A",
     "STACKUP": "4L 1.6mm JLC04161H-7628"
   },
   "tuning_profiles": {
