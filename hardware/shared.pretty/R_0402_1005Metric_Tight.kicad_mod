@@ -2,7 +2,7 @@
 	(version 20260206)
 	(generator "kicad-footprint-generator")
 	(layer "F.Cu")
-	(descr "Resistor SMD 0402 (1005 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: IPC-SM-782 page 72, https://www.pcb-3d.com/wordpress/wp-content/uploads/ipc-sm-782a_amendment_1_and_2.pdf); courtyard 0.075 mm outside the pads, so touching courtyards mean 0.15 mm pad-to-pad")
+	(descr "Resistor SMD 0402 (1005 Metric), the KiCad R_0402_1005Metric land (IPC-7351 nominal); same land, courtyard and silk as C_0402_1005Metric_Tight, so mixed rows line up; courtyard 0.075 mm outside the pads and body, so touching courtyards mean 0.15 mm apart (JLCPCB 0402 minimum); silk lines sit on the courtyard edge, so neighbours at 0.15 mm share one line")
 	(tags "resistor")
 	(property "Reference" "REF**"
 		(at 0 -1.17 0)
@@ -38,8 +38,8 @@
 	(attr smd)
 	(duplicate_pad_numbers_are_jumpers no)
 	(fp_line
-		(start -0.153641 -0.38)
-		(end 0.153641 -0.38)
+		(start -0.153641 -0.395)
+		(end 0.153641 -0.395)
 		(stroke
 			(width 0.12)
 			(type solid)
@@ -47,8 +47,8 @@
 		(layer "F.SilkS")
 	)
 	(fp_line
-		(start -0.153641 0.38)
-		(end 0.153641 0.38)
+		(start -0.153641 0.395)
+		(end 0.153641 0.395)
 		(stroke
 			(width 0.12)
 			(type solid)
