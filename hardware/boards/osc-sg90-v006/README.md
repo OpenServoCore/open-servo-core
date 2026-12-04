@@ -1,10 +1,16 @@
-# OSC SG90 V006
+# OSC SG90 V006 - Rev. 1A
 
-> **Schematic and layout done, not fabricated yet.**
+> **Rev. 1A: schematic and layout done, not fabricated yet.**
 > The board uses a 1 x 1 mm DFN LDO, an 0805 alloy shunt and JLCPCB basic 0402 passives, on 4 layers.
 > Numbers and behavior below are design intent, not measured. The sense chain uses the dev board's (osc-dev-v006 Rev. 2B) topology with its own shunt and gain values, and firmware has never run on *this* board. Don't fab this without doing your own review first, and expect changes when bringup happens.
 
 OpenServoCore swap board for SG90 and MG90 class hobby servos. It replaces the factory PCB inside the servo case. CH32V006 based, single-wire TTL servo bus ([osc-native protocol](../../../docs/osc-native-protocol.md)). It reads one position channel (the servo's pot) and an onboard NTC. A second position channel, a motor-side encoder and an external NTC are not on this board.
+
+![Front](docs/front.webp)
+
+![Back](docs/back.webp)
+
+KiCad renders of Rev. 1A, front and back.
 
 ## Overview
 
@@ -18,7 +24,7 @@ OpenServoCore swap board for SG90 and MG90 class hobby servos. It replaces the f
 - **Position feedback** - potentiometer or a single-output analog sensor on J3, one channel on ADC A5.
 - **Supply and terminal sense** - `VSYS` measured through its own divider, plus both motor terminals referenced to a common bias (`VB`) so back-EMF is readable while the bridge coasts.
 - **Temperature** - onboard NTC (TH1, 10K, B25/50 3950) under a 10K pull-up (R14), on ADC A6. C10 (100 nF) filters the node.
-- **Board** - 13 x 10 mm, 4-layer 1.6 mm FR4 TG135 on JLCPCB's default stackup (JLC04161H-7628), HASL. Every part is on the front. Only the position sensor pads (J3) and the debug pads (J4) are on the back.
+- **Board** - 13 x 10 mm, 4-layer 1.6 mm FR4 TG135 on JLCPCB's default stackup (JLC04161H-7628), HASL. Every part is on the front. Only the position sensor pads (J3) and the debug pads (J4) are on the back. The back silkscreen reads "SG90 V006 Rev 1A".
 
 ## MCU pinout
 
@@ -54,7 +60,19 @@ The op-amp inputs are PD3 (OPP2) and PA1 (OPN0). The dev board uses PD7 (OPP1) a
 
 ## Connectors
 
-Everything is a solder pad. There are no through-hole parts.
+Everything is a solder pad. There are no through-hole parts. Every connector pad has a short silkscreen label next to it, so the wires can go on without the README. J1 and J2 are labeled on both sides.
+
+|Silk|Meaning|
+|---|---|
+|`G`|`GND`|
+|`V`|`VSYS`|
+|`D`|`DATA` (J1)|
+|`SW`|`SWDIO` (J4)|
+|`R`|`RST` (J4)|
+|`+`|`+3V3` (J3)|
+|`P`|`POS1` (J3)|
+|`A` / `B`|`MOT_A` / `MOT_B` (J2)|
+|`SWD`|JP1, the jumper that puts `SWDIO` on `DATA`|
 
 ### Servo cable - J1 (3 plated through-hole pads, 2.0 mm pitch, right edge)
 
@@ -127,26 +145,31 @@ These are the targets the board was laid out around. None are measured.
 
 ### Ordering options
 
-There are three ways to order this board. The prices below are JLCPCB quotes for 5 boards. Prices move, so treat them as a rough guide.
+There are three ways to order this board. The prices below are JLCPCB quotes for 5 boards, plus 10 boards for full assembly. Prices move, so treat them as a rough guide.
 
-#### 1. Full JLCPCB assembly - $41.61
+#### 1. Full JLCPCB assembly - $41.61 for 5, $47.22 for 10
 
 JLCPCB builds the whole board and it arrives ready to flash. This is the easiest way, and for most people the best one.
 
-|Item|Price|
-|---|---|
-|PCB|$8.00|
-|Assembly setup fee|$8.24|
-|Stencil|$1.55|
-|Components (22 lines)|$6.33|
-|Extended components fee|$15.45|
-|SMT assembly|$1.13|
-|Nitrogen reflow|$0.91|
-|**Total**|**$41.61**|
+|Item|5 boards|10 boards|
+|---|---|---|
+|PCB|$8.00|$8.00|
+|Assembly setup fee|$8.24|$8.24|
+|Stencil|$1.55|$1.55|
+|Components (22 lines)|$6.33|$10.92|
+|Extended components fee|$15.45|$15.45|
+|SMT assembly|$1.13|$2.07|
+|Nitrogen reflow|$0.91|$0.99|
+|**Total**|**$41.61**|**$47.22**|
+|Per board|$8.32|$4.72|
 
-![JLCPCB quote with every part assembled](docs/jlcpcb-quote-all-parts.webp)
+![JLCPCB quote with every part assembled, 5 boards](docs/jlcpcb-quote-all-parts.webp)
+
+![JLCPCB quote with every part assembled, 10 boards](docs/jlcpcb-quote-all-parts-10.webp)
 
 The extended components fee is the loading fee for the five extended parts (U1, U2, U3, R2 and TH1), about $3.09 each.
+
+Most of the price is fixed fees: the PCB, the setup fee, the stencil and the extended part loading fees come to about $33 no matter how many boards you order. Each board past the fifth only adds about $1.12, almost all of it parts. So 10 boards cost only $5.61 more than 5, and the spares come in handy at bringup.
 
 #### 2. Partial JLCPCB assembly - $20.98
 
